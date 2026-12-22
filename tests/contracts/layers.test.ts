@@ -246,19 +246,19 @@ describe("Fail-closed layer isolation negative controls", () => {
     expect(`${res.stdout}\n${res.stderr}`).toMatch(/TS6059|TS6307|error TS/);
   });
 
-  test("games/fixture-arena/ -> parts/ .hull import is rejected by hull check with E_LAYER_IMPORT", () => {
-    const rel = "games/fixture-arena/_neg_parts.hull";
-    const src = 'use "../../parts/water/surface.hull"\nhull NegArena[1] { v: f32 }\n';
+  test("tests/fixtures/arena/ -> parts/ .hull import is rejected by hull check with E_LAYER_IMPORT", () => {
+    const rel = "tests/fixtures/arena/_neg_parts.hull";
+    const src = 'use "../../../parts/water/surface.hull"\nhull NegArena[1] { v: f32 }\n';
     const res = withTempFile(rel, src, () => runCmd([HULL_BIN, "check", "--json", rel]));
     expect(res.exitCode).not.toBe(0);
     expect(`${res.stdout}\n${res.stderr}`).toContain("E_LAYER_IMPORT");
   });
 
-  test("games/fixture-arena/ -> parts/ .ts import is rejected by tsc -b games/fixture-arena/tsconfig.json --force", () => {
-    const rel = "games/fixture-arena/__neg_layer_import_test.ts";
-    const src = 'import { MLP_INPUT_DIM } from "../../parts/nn/weights.ts";\nexport const n = MLP_INPUT_DIM;\n';
+  test("tests/fixtures/arena/ -> parts/ .ts import is rejected by tsc -b tests/fixtures/arena/tsconfig.json --force", () => {
+    const rel = "tests/fixtures/arena/__neg_layer_import_test.ts";
+    const src = 'import { MLP_INPUT_DIM } from "../../../parts/nn/weights.ts";\nexport const n = MLP_INPUT_DIM;\n';
     const res = withTempFile(rel, src, () =>
-      runCmd([TSC_BIN, "-b", "games/fixture-arena/tsconfig.json", "--force"]),
+      runCmd([TSC_BIN, "-b", "tests/fixtures/arena/tsconfig.json", "--force"]),
     );
     expect(res.exitCode).not.toBe(0);
     expect(`${res.stdout}\n${res.stderr}`).toMatch(/TS6059|TS6307|error TS/);

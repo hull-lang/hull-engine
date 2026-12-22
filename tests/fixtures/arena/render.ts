@@ -16,12 +16,12 @@ import {
   destroyCoreRenderTargets,
   type CoreRenderTargets,
 } from "../../../core/render/targets";
-import { HULL_LAYOUT } from "../arena.hull?wasm";
+import { HULL_LAYOUT } from "./arena.hull?wasm";
 import arenaShader, {
   ENTRY_BINDINGS,
   ENTRY_POINTS,
   STRUCT_SIZES,
-} from "../arena_render.hull?render";
+} from "./arena_render.hull?render";
 
 const BUF_UNIFORM = 0x0040;
 const BUF_COPY_DST = 0x0008;

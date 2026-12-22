@@ -9,11 +9,14 @@
   "references": [
     { "path": "./core" },
     { "path": "./parts" },
-    { "path": "./games/fixture-arena" }
+    { "path": "./tests/fixtures/arena" }
   ],
   "include": [
     "vite.config.ts",
     "tests/**/*.ts",
     ".hull-types/**/*.d.ts"
+  ],
+  "exclude": [
+    "tests/fixtures/**/*.ts"
   ]
 }

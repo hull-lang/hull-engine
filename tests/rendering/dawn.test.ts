@@ -15,7 +15,7 @@ import {
   type GpuLeakGuardHandle,
 } from "@hull-lang/vite";
 import { createServer, type ViteDevServer } from "vite";
-import type { ArenaProgramLike, ArenaRenderer, ArenaRendererOptions } from "../../games/fixture-arena/src/render.ts";
+import type { ArenaProgramLike, ArenaRenderer, ArenaRendererOptions } from "../fixtures/arena/render.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const SIBLING_HULL = resolve(ROOT, "../hull/zig-out/bin/hull");
@@ -170,7 +170,7 @@ describe("Offline WGSL verification across all 7 engine .hull shader modules", (
       { rel: "parts/water/ocean.hull", target: "render" },
       { rel: "parts/particles/pool.hull", target: "compute" },
       { rel: "parts/particles/render.hull", target: "render" },
-      { rel: "games/fixture-arena/arena_render.hull", target: "render" },
+      { rel: "tests/fixtures/arena/arena_render.hull", target: "render" },
     ];
     for (const s of shaders) {
       const compiled = compileHullFile({
@@ -235,8 +235,8 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
     if (!device || !vite) throw new Error("Dawn test fixture unavailable");
     gpuErrors = [];
 
-    const arenaModRaw = await vite.ssrLoadModule("/games/fixture-arena/arena.hull?wasm");
-    const renderModRaw = await vite.ssrLoadModule("/games/fixture-arena/src/render.ts");
+    const arenaModRaw = await vite.ssrLoadModule("/tests/fixtures/arena/arena.hull?wasm");
+    const renderModRaw = await vite.ssrLoadModule("/tests/fixtures/arena/render.ts");
     const createArenaProg: () => ArenaProg = arenaModRaw["createProgram"];
     const createArenaRenderer: (o: ArenaRendererOptions) => ArenaRenderer = renderModRaw["createArenaRenderer"];
 
@@ -288,7 +288,7 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
     if (!device || !vite) throw new Error("Dawn test fixture unavailable");
     gpuErrors = [];
 
-    const renderModRaw = await vite.ssrLoadModule("/games/fixture-arena/src/render.ts");
+    const renderModRaw = await vite.ssrLoadModule("/tests/fixtures/arena/render.ts");
     const createArenaRenderer: (o: ArenaRendererOptions) => ArenaRenderer = renderModRaw["createArenaRenderer"];
 
     const origCreateBuffer = device.createBuffer.bind(device);
@@ -532,8 +532,8 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
     if (!device || !vite) throw new Error("Dawn test fixture unavailable");
     gpuErrors = [];
 
-    const coveModRaw = await vite.ssrLoadModule("/games/sunny-cove/cove.hull?wasm");
-    const renderModRaw = await vite.ssrLoadModule("/games/sunny-cove/src/render.ts");
+    const coveModRaw = await vite.ssrLoadModule("/tests/fixtures/cove/cove.hull?wasm");
+    const renderModRaw = await vite.ssrLoadModule("/tests/fixtures/cove/render.ts");
     const mlpModRaw = await vite.ssrLoadModule("/parts/nn/mlp_infer.hull?wasm");
     const weightsMod = await vite.ssrLoadModule("/parts/nn/weights.ts");
     const poolComputeMod = await vite.ssrLoadModule("/parts/particles/pool.hull?compute");

@@ -77,8 +77,8 @@ function buildTestGlb(gltfObj: Record<string, unknown>, binData: Uint8Array): Ui
 }
 
 describe("Engine compiler budgets, rollback & reset-leak proofs", () => {
-  test("hull check --budget passes on games/fixture-arena/arena.hull", () => {
-    expect(runHull(["check", "--budget", "games/fixture-arena/arena.hull"])).toMatch(/budget\[PASS\]/);
+  test("hull check --budget passes on tests/fixtures/arena/arena.hull", () => {
+    expect(runHull(["check", "--budget", "tests/fixtures/arena/arena.hull"])).toMatch(/budget\[PASS\]/);
   });
 
   test("hull run --rollback-check and --reset-leak-check pass bit-exact on arena.hull", () => {
@@ -86,7 +86,7 @@ describe("Engine compiler budgets, rollback & reset-leak proofs", () => {
       runHull([
         "run",
         "--json",
-        "games/fixture-arena/arena.hull",
+        "tests/fixtures/arena/arena.hull",
         "--rollback-check=reset_arena(42,0.016666668):step_tick:60:15",
         "--reset-leak-check=reset_arena(42,0.016666668):step_tick",
       ]),
@@ -99,8 +99,8 @@ describe("Engine compiler budgets, rollback & reset-leak proofs", () => {
     expect(isRecord(rl) && rl["ok"] === true && rl["diff_bytes"] === 0).toBe(true);
   });
 
-  test("sunny-cove proves 3D physics (RayHit.ny=+1, Y-separation, static OBB wall) and calm waves", () => {
-    expect(runHull(["check", "--budget", "games/sunny-cove/cove.hull"])).toMatch(/budget\[PASS\]/);
+  test("cove fixture proves 3D physics (RayHit.ny=+1, Y-separation, static OBB wall) and calm waves", () => {
+    expect(runHull(["check", "--budget", "tests/fixtures/cove/cove.hull"])).toMatch(/budget\[PASS\]/);
     const cove = coveMod.createProgram();
     try {
       cove.actions.reset_cove(42, 0.016666668);

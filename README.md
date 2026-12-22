@@ -54,9 +54,8 @@ parts/                Opt-in subsystems with drop-in presets (depends on core + 
 ├── nn/               Wasm SIMD128 64->64->6 MLP (18.2 KB weights), quantization, RL AgentObs/Episode tables
 └── net/              Zero-alloc SnapshotRing and RTT/jitter clock-slew NetTimingController
 
-games/                Verification proof games (depends on core [+ parts])
-├── fixture-arena/    Minimal core-only proof game (physics, culling, fixed-step, keyboard, Dawn readback)
-└── sunny-cove/       Full core + parts proof game (clear_day sky, calm ocean, underwater bubbles, NN buoy, 3D OBB)
+tests/                Contract, core, Dawn GPU tests, and headless verification fixtures
+└── fixtures/         Headless core-only (arena) and core+parts (cove) verification harnesses
 ```
 
 ## Documentation
@@ -107,8 +106,7 @@ config {
 
 ```sh
 bun install
-bun run test:all      # Builds Wasm, generates .d.ts, runs hull check --budget, tsc -b, unit + Dawn GPU tests, Vite build, smoke
-bun run dev           # Starts Vite dev server for local proof games
+bun run test:all      # Builds fixture Wasm, generates .d.ts, runs hull check --budget, tsc -b, unit + Dawn GPU tests
 ```
 
 Inspect a compiled module directly from the CLI:

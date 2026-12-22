@@ -2,7 +2,7 @@
 // Renders procedural instanced cubes for floor slab, hover bots, pillars, and laser bolts.
 
 use "./arena.hull"
-use "../../core/render/cull.hull"
+use "../../../core/render/cull.hull"
 
 uniform hull ArenaUniforms[1] {
   view_proj: Mat4
