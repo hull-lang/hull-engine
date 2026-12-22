@@ -1,0 +1,471 @@
+// Pure domain-neutral ocean/water surface shader compiled directly from `.hull` -> `render.wgsl`.
+// Decoupled from `parts/atmosphere/sky.hull`: shares only `@shared` wave math from `surface.hull`.
+// Zero texture taps, zero domain-specific overlays, composable `@shared fn ocean_surface_shade`.
+
+use "./surface.hull"
+
+uniform hull OceanUniforms[1] {
+  cam_pos: Vec4
+  // rgb: deep trough tint, w: chop_scale (0..2)
+  deep_col: Vec4
+  // x: sim_time, y: wave_amp_scale (0..2), z: wind_angle, w: wind_speed
+  env0: Vec4
+  // x: flash, y: is_srgb (0/1), z: exposure, w: wake_count (0..4)
+  flags0: Vec4
+  // rgb: foam albedo, w: foam_strength (0..2)
+  foam_col: Vec4
+  // x: fog_start, y: fog_end, z: fog_density, w: fresnel_strength
+  fog0: Vec4
+  // x: center_x, y: center_z, z: grid_res, w: grid_extent
+  grid0: Vec4
+  // rgb: horizon/fog blend color, w: sky_reflect_strength
+  horizon_col: Vec4
+  // rgb: crest/shallow tint, w: glitter_strength
+  shallow_col: Vec4
+  // rgb: backlit subsurface scatter tint, w: subsurface_strength
+  subsurface_col: Vec4
+  // rgb: sun specular/glitter color, w: sun_intensity
+  sun_col: Vec4
+  sun_dir: Vec4
+  view_proj: Mat4
+  // 4-wave directional spectrum: xy = (dx, dz), z = freq, w = speed
+  w0: Vec4
+  w1: Vec4
+  w2: Vec4
+  w3: Vec4
+  // 4-wave component amplitudes: (amp0, amp1, amp2, amp3)
+  w_amp: Vec4
+  // 4-wave component steepness: (steep0, steep1, steep2, steep3)
+  w_steep: Vec4
+  // Generic moving body wakes: xy = world pos, zw = forward * speed_norm
+  wake0: Vec4
+  wake1: Vec4
+  wake2: Vec4
+  wake3: Vec4
+  // x: half_length, y: beam, z: strength, w: trail_length
+  wake_dims: Vec4
+  // rgb: upper sky reflection color, w: pad
+  zenith_col: Vec4
+}
+
+@varying
+struct OceanVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world_pos: Vec3
+  @location(1) dist_cam: f32
+}
+
+// Local integer cell hash (decoupled from sky.hull, stable across negative world coordinates).
+@shared
+fn water_mix_u32(h0: u32) -> f32 {
+  let h1 = wrapping_mul(h0 ^ (h0 >> u32(16)), u32(0x7feb352d))
+  let h2 = wrapping_mul(h1 ^ (h1 >> u32(15)), u32(0x846ca68b))
+  return f32(h2 >> u32(8)) * (1.0 / 16777216.0)
+}
+
+@shared
+fn water_cell_values(cell: Vec2) -> Vec4 {
+  let ix = u32(i32(cell.x))
+  let iy = u32(i32(cell.y))
+  let row = u32(0x9e3779b9)
+  let col = u32(0x85ebca6b)
+  let base = wrapping_add(wrapping_mul(ix, col), wrapping_mul(iy, row))
+  return Vec4(
+    water_mix_u32(base),
+    water_mix_u32(wrapping_add(base, col)),
+    water_mix_u32(wrapping_add(base, row)),
+    water_mix_u32(wrapping_add(wrapping_add(base, row), col))
+  )
+}
+
+// Local ACES filmic tonemap + display encode with 1-LSB gradient dither when non-sRGB.
+@shared
+fn water_tonemap_output(radiance: Vec3, exposure: f32, is_srgb: f32, frag: Vec2) -> Vec4 {
+  let r = max(radiance, Vec3(0.0)) * exposure
+  let num = r * (r * 2.51 + Vec3(0.03))
+  let den = r * (r * 2.43 + Vec3(0.59)) + Vec3(0.14)
+  let film = clamp(num / den, Vec3(0.0), Vec3(1.0))
+  if is_srgb > 0.5 {
+    return Vec4(film, 1.0)
+  }
+  let dither = fract(52.9829189 * fract(dot(floor(frag), Vec2(0.06711056, 0.00583715)))) - 0.5
+  let gamma = pow(film, Vec3(1.0 / 2.2)) + Vec3(dither / 255.0)
+  return Vec4(gamma, 1.0)
+}
+
+// Local exponential-squared fog factor matching horizon extinction.
+@shared
+fn water_fog(dist: f32, fog_start: f32, fog_end: f32, fog_density: f32) -> f32 {
+  if fog_density <= 0.0001 {
+    return 0.0
+  }
+  let span = max(fog_end - fog_start, 1.0)
+  let depth = max(dist - fog_start, 0.0) / (span * 0.74) * fog_density
+  let exp_fog = 1.0 - exp(-depth * depth)
+  let edge = smoothstep(fog_start + span * 0.69, fog_end, dist) * clamp(fog_density, 0.0, 1.0)
+  return clamp(mix(exp_fog, 1.0, edge), 0.0, 1.0)
+}
+
+// x: value 0..1, yz: analytic derivatives from the local integer cell hash.
+@shared
+fn water_chop(p: Vec2) -> Vec3 {
+  let c = water_cell_values(floor(p))
+  let f = fract(p)
+  let u = f * f * (Vec2(3.0) - f * 2.0)
+  let du = f * (Vec2(1.0) - f) * 6.0
+  let rows = mix(c.xz, c.yw, u.x)
+  let dx = mix(c.y - c.x, c.w - c.z, u.y) * du.x
+  let dy = (rows.y - rows.x) * du.y
+  return Vec3(mix(rows.x, rows.y, u.y), dx, dy)
+}
+
+@shared
+fn water_bell(x: f32) -> f32 {
+  return exp(-x * x)
+}
+
+// Filled foam: `cover` is water share under foam; `froth` erodes thin edges into clumps.
+@shared
+fn water_erode(cover: f32, froth: f32) -> f32 {
+  let level = 1.0 - cover
+  return smoothstep(level - 0.07, level + 0.27, froth) * smoothstep(0.0, 0.16, cover)
+}
+
+// Composable water surface shader returning Vec4(linear_hdr_rgb, foam_mask).
+// Downstream shaders can call this directly and compose custom overlays before fog/tonemap.
+@shared
+fn ocean_surface_shade(
+  wp: Vec3,
+  dist: f32,
+  view: Vec3,
+  sun: Vec3,
+  pixel_angle: f32,
+  sim_t: f32,
+  wave_amp: f32,
+  wh: f32,
+  wdx: f32,
+  wdz: f32,
+  wind_ang: f32,
+  wind_speed: f32,
+  chop_scale: f32,
+  deep_col: Vec3,
+  shallow_col: Vec3,
+  subsurface_col: Vec3,
+  subsurface_strength: f32,
+  foam_col: Vec3,
+  foam_strength: f32,
+  sun_col: Vec3,
+  sun_intensity: f32,
+  horizon_col: Vec3,
+  zenith_col: Vec3,
+  fresnel_strength: f32,
+  sky_reflect_strength: f32,
+  glitter_strength: f32,
+  flash: f32
+) -> Vec4 {
+  let steep = length(Vec2(wdx, wdz))
+  let swell = normalize(Vec3(-wdx, 1.0, -wdz))
+
+  // Footprint-faded detail bands eliminate distant normal shimmering.
+  let incidence = mix(abs(view.y), abs(dot(swell, view)), 0.84)
+  let pixel = dist * pixel_angle / pow(max(0.038, incidence), 0.70)
+  let swell_fade = (1.0 - smoothstep(0.78, 2.64, pixel)) * (1.0 - smoothstep(170.0, 330.0, dist))
+  let chop_fade = (1.0 - smoothstep(0.37, 1.34, pixel)) * (1.0 - smoothstep(110.0, 260.0, dist))
+  let ripple_fade = (1.0 - smoothstep(0.15, 0.57, pixel)) * (1.0 - smoothstep(42.0, 108.0, dist))
+  let cap_fade = (1.0 - smoothstep(0.068, 0.22, pixel)) * (1.0 - smoothstep(24.0, 65.0, dist))
+
+  // Wind frame: q.x runs downwind, q.y runs across.
+  let wind = Vec2(sin(wind_ang), cos(wind_ang))
+  let side = Vec2(wind.y, -wind.x)
+  let q = Vec2(dot(wp.xz, wind), dot(wp.xz, side))
+  let wind_t = sim_t * (0.45 + 0.032 * wind_speed)
+  let a = Vec2(0.92, 0.392)
+  let b = Vec2(-a.y, a.x)
+  let crossed = Vec2(dot(q, a), dot(q, b))
+  let gust = water_chop(q * Vec2(0.213, 0.117) - Vec2(wind_t * 0.77, 0.0))
+  let short_wave = water_chop(crossed * Vec2(0.56, 0.33) + Vec2(gust.x * 0.91 - wind_t * 1.48, 7.3))
+
+  let mut fine_slope = Vec2(0.0)
+  let mut cap_slope = Vec2(0.0)
+  let mut twinkle: f32 = 0.5
+  if ripple_fade > 0.0 {
+    let ripple = water_chop(q * Vec2(1.46, 0.93) + Vec2(0.91 * short_wave.x - wind_t * 2.12, gust.x))
+    fine_slope = ripple.yz * Vec2(0.105, 0.084) * ripple_fade
+    twinkle = mix(0.5, ripple.x, ripple_fade)
+    if cap_fade > 0.0 {
+      let capillary = water_chop(crossed * Vec2(4.6, 3.2) + Vec2(ripple.x - wind_t * 3.58, 1.32 * short_wave.x))
+      cap_slope = capillary.yz * Vec2(0.061, 0.043) * cap_fade
+    }
+  }
+
+  let slope_a = gust.yz * Vec2(0.125, 0.077) * swell_fade + fine_slope
+  let slope_b = short_wave.yz * Vec2(0.118, 0.086) * chop_fade + cap_slope
+  let slope_amp = max(chop_scale, 0.0) * (0.55 + 0.35 * clamp(wave_amp, 0.0, 2.0) + 0.22 * gust.x * swell_fade)
+  let slope = (slope_a + a * slope_b.x + b * slope_b.y) * slope_amp
+  let tilt = wind * slope.x + side * slope.y
+  let n = normalize(swell - Vec3(tilt.x, 0.0, tilt.y))
+
+  // Water body: deep trough tint to shallow crest tint + backlit subsurface scatter.
+  let h_norm = max(wave_amp, 0.25)
+  let crest = smoothstep(-1.40 * h_norm, 2.10 * h_norm, wh)
+  let sun_xz = sun.xz / max(length(sun.xz), 0.0001)
+  let into_sun = max(dot(-view.xz, sun_xz), 0.0)
+  let sun_face = smoothstep(-0.19, 0.21, dot(swell.xz, sun.xz))
+  let facet = smoothstep(-0.24, 0.22, dot(n.xz, sun.xz))
+  let lip = smoothstep(0.45 * h_norm, 1.85 * h_norm, wh + 0.38 * (gust.x - 0.5) * swell_fade * h_norm)
+    * smoothstep(0.06, 0.26, steep + 0.08 * clamp(wave_amp, 0.0, 1.5))
+  let sss = lip * (0.34 + 1.05 * into_sun * into_sun) * (1.15 - 0.65 * sun_face) * subsurface_strength * clamp(sun_intensity, 0.2, 2.0)
+  let body = mix(deep_col, shallow_col, crest * crest)
+    * (0.62 + 0.36 * sun_face + 0.40 * facet)
+    + subsurface_col * sss * (1.20 - 0.45 * facet)
+    + Vec3(0.020, 0.062, 0.092) * flash * (0.4 + crest)
+
+  // Fresnel sky reflection + sun specular glitter.
+  let ndotv = clamp(dot(n, view), 0.0, 1.0)
+  let ndotl = clamp(dot(n, sun), 0.0, 1.0)
+  let fresnel = 0.02 + clamp(fresnel_strength, 0.0, 1.0) * pow(1.0 - ndotv, 4.4)
+  let refl = reflect(-view, n)
+  let refl_up = max(refl.y, 0.0)
+  let refl_glow = pow(clamp(dot(refl, sun), 0.0, 1.0), 26.0)
+  let sky_grad = mix(horizon_col, zenith_col, smoothstep(0.0, 0.55, refl_up)) + Vec3(0.18, 0.26, 0.42) * flash
+  let refl_sky = (sky_grad + sun_col * (0.42 * refl_glow * sun_intensity)) * sky_reflect_strength
+  let mirror = mix(horizon_col * 0.65 * sky_reflect_strength, refl_sky, 0.25 + 0.40 * swell_fade + 0.35 * chop_fade)
+
+  let sun_error = max(1.0 - dot(refl, sun), 0.0)
+  let focus = 150.0 + 900.0 * ripple_fade + 800.0 * cap_fade
+  let glitter = exp(-focus * sun_error) * focus * 0.0055 * (0.17 + 0.83 * swell_fade) * (0.35 + 1.30 * twinkle)
+  let bloom = exp(-46.0 * sun_error) * 0.11
+  let mut col = mix(body, mirror, fresnel)
+    + sun_col * (glitter + bloom * 0.85) * glitter_strength * sun_intensity * smoothstep(0.0, 0.18, ndotl) * smoothstep(0.0, 0.09, ndotv)
+
+  // Procedural froth + whitecaps + downwind streaks (fade cleanly to 0 when foam_strength == 0 or wave_amp == 0).
+  let mut foam: f32 = 0.0
+  if foam_strength > 0.001 and wave_amp > 0.01 {
+    let drift = Vec2(q.x - wind_t * 1.30, q.y)
+    let clump = water_chop(drift * Vec2(0.30, 0.44) + Vec2(gust.x, 0.35 * short_wave.x)).x
+    let mut froth = 0.5 + (clump - 0.5) * 0.62 * chop_fade
+    if ripple_fade > 0.0 {
+      let cell = water_chop(drift * Vec2(1.05, 1.50) + Vec2(clump, gust.x) * 1.5).x
+      froth = froth + (cell - 0.5) * 0.56 * ripple_fade
+      if cap_fade > 0.0 {
+        let bubbles = water_chop(drift * Vec2(3.4, 4.1) + Vec2(cell, clump) * 1.7).x
+        froth = froth + (bubbles - 0.5) * 0.58 * cap_fade
+      }
+    }
+
+    let crest_foam = (smoothstep(0.65, 1.85, wh) * 0.72 + smoothstep(0.16, 0.42, steep) * 0.55)
+      * min(wave_amp, 1.5)
+      * foam_strength
+    let lead = smoothstep(-0.10, 0.16, -dot(swell.xz, wind))
+    let spill = water_chop(q * Vec2(0.052, 0.090) - Vec2(wind_t * 0.20, 3.7)).x
+    let cap = smoothstep(0.44, 0.92, crest_foam) * smoothstep(0.36, 0.66, spill) * mix(0.52, 0.94, lead)
+    foam = water_erode(cap, froth) * (1.0 - 0.80 * smoothstep(0.5, 2.6, pixel))
+
+    let thread_px = dist * pixel_angle + pixel * (0.082 + abs(dot(view.xz, side)))
+    let thread_fade = (1.0 - smoothstep(0.128, 0.48, thread_px)) * (1.0 - smoothstep(72.0, 130.0, dist))
+    if thread_fade > 0.0 {
+      let threads = water_chop(drift * Vec2(0.20, 1.55) + Vec2(0.0, 1.28 * gust.x + 0.49 * clump)).x
+      foam = max(
+        foam,
+        smoothstep(0.66, 1.05, threads + 0.70 * (froth - 0.5))
+          * smoothstep(0.40, 0.75, gust.x)
+          * thread_fade
+          * min(wave_amp, 1.2)
+          * foam_strength
+          * 0.24
+      )
+    }
+
+    let foam_amb = foam_col * (0.34 + 0.42 * froth) * (horizon_col * 0.9 + Vec3(0.22))
+    let foam_key = foam_col * sun_col * (0.85 * sun_intensity * clamp(ndotl * 1.15 + 0.10 * into_sun, 0.0, 1.0)) * (0.55 + 0.65 * froth)
+    let foam_lit = foam_amb + foam_key + Vec3(0.40, 0.54, 0.80) * flash
+    col = mix(col, foam_lit, clamp(foam, 0.0, 1.0) * 0.92)
+  }
+
+  return Vec4(col, clamp(foam, 0.0, 1.0))
+}
+
+// Indexed ocean grid vertex shader: `stride = grid_res + 1`.
+@vertex
+fn vs_ocean(@builtin(vertex_index) vi: u32, u: OceanUniforms) -> OceanVsOut {
+  let res = max(u32(u.grid0.z), u32(1))
+  let stride = res + u32(1)
+  let gx = vi % stride
+  let gz = vi / stride
+
+  let inv_res = 1.0 / f32(res)
+  let gu = f32(gx) * inv_res * 2.0 - 1.0
+  let gv = f32(gz) * inv_res * 2.0 - 1.0
+
+  // Non-linear radial distribution: fine waves near camera/focus, wide horizon reach.
+  let extent = u.grid0.w
+  let sx = sign(gu) * (abs(gu) * 0.34 + gu * gu * 0.66) * extent
+  let sz = sign(gv) * (abs(gv) * 0.34 + gv * gv * 0.66) * extent
+
+  let wx = u.grid0.x + sx
+  let wz = u.grid0.y + sz
+  let wy = wave_height_ex(
+    wx, wz, u.env0.x, u.env0.y,
+    u.w0.x, u.w0.y, u.w0.z, u.w0.w, u.w_amp.x, u.w_steep.x,
+    u.w1.x, u.w1.y, u.w1.z, u.w1.w, u.w_amp.y, u.w_steep.y,
+    u.w2.x, u.w2.y, u.w2.z, u.w2.w, u.w_amp.z, u.w_steep.z,
+    u.w3.x, u.w3.y, u.w3.z, u.w3.w, u.w_amp.w, u.w_steep.w
+  )
+
+  let wp = Vec3(wx, wy, wz)
+  let clip_pos = u.view_proj * Vec4(wx, wy, wz, 1.0)
+  let dist_cam = length(wp - u.cam_pos.xyz)
+  return OceanVsOut(clip_pos, wp, dist_cam)
+}
+
+@fragment
+fn fs_ocean(fin: OceanVsOut, u: OceanUniforms) -> Vec4 {
+  let wp = fin.world_pos
+  let dist = fin.dist_cam
+  let sim_t = u.env0.x
+  let wave_amp = u.env0.y
+  let wind_ang = u.env0.z
+  let wind_speed = u.env0.w
+  let flash = u.flags0.x
+  let is_srgb = u.flags0.y
+  let exposure = u.flags0.z
+  let wake_count = u.flags0.w
+
+  let view = normalize(u.cam_pos.xyz - wp)
+  let sun = normalize(u.sun_dir.xyz)
+  // Unconditional derivative evaluation satisfies WGSL derivative_uniformity.
+  let pixel_angle = max(length(dpdx(view)), length(dpdy(view)))
+
+  let fog = water_fog(dist, u.fog0.x, u.fog0.y, u.fog0.z)
+  if fog >= 1.0 {
+    return water_tonemap_output(u.horizon_col.rgb, exposure, is_srgb, fin.clip_pos.xy)
+  }
+
+  // Bit-exact 4-wave height and analytical slopes from `parts/water/surface.hull`.
+  let wh = wave_height_ex(
+    wp.x, wp.z, sim_t, wave_amp,
+    u.w0.x, u.w0.y, u.w0.z, u.w0.w, u.w_amp.x, u.w_steep.x,
+    u.w1.x, u.w1.y, u.w1.z, u.w1.w, u.w_amp.y, u.w_steep.y,
+    u.w2.x, u.w2.y, u.w2.z, u.w2.w, u.w_amp.z, u.w_steep.z,
+    u.w3.x, u.w3.y, u.w3.z, u.w3.w, u.w_amp.w, u.w_steep.w
+  )
+  let wdx = wave_slope_x_ex(
+    wp.x, wp.z, sim_t, wave_amp,
+    u.w0.x, u.w0.y, u.w0.z, u.w0.w, u.w_amp.x, u.w_steep.x,
+    u.w1.x, u.w1.y, u.w1.z, u.w1.w, u.w_amp.y, u.w_steep.y,
+    u.w2.x, u.w2.y, u.w2.z, u.w2.w, u.w_amp.z, u.w_steep.z,
+    u.w3.x, u.w3.y, u.w3.z, u.w3.w, u.w_amp.w, u.w_steep.w
+  )
+  let wdz = wave_slope_z_ex(
+    wp.x, wp.z, sim_t, wave_amp,
+    u.w0.x, u.w0.y, u.w0.z, u.w0.w, u.w_amp.x, u.w_steep.x,
+    u.w1.x, u.w1.y, u.w1.z, u.w1.w, u.w_amp.y, u.w_steep.y,
+    u.w2.x, u.w2.y, u.w2.z, u.w2.w, u.w_amp.z, u.w_steep.z,
+    u.w3.x, u.w3.y, u.w3.z, u.w3.w, u.w_amp.w, u.w_steep.w
+  )
+
+  let shaded = ocean_surface_shade(
+    wp,
+    dist,
+    view,
+    sun,
+    pixel_angle,
+    sim_t,
+    wave_amp,
+    wh,
+    wdx,
+    wdz,
+    wind_ang,
+    wind_speed,
+    u.deep_col.w,
+    u.deep_col.rgb,
+    u.shallow_col.rgb,
+    u.subsurface_col.rgb,
+    u.subsurface_col.w,
+    u.foam_col.rgb,
+    u.foam_col.w,
+    u.sun_col.rgb,
+    u.sun_col.w,
+    u.horizon_col.rgb,
+    u.zenith_col.rgb,
+    u.fog0.w,
+    u.horizon_col.w,
+    u.shallow_col.w,
+    flash
+  )
+  let mut col = shaded.rgb
+  let mut wake_foam: f32 = 0.0
+  let mut aerated: f32 = 0.0
+  let mut contact: f32 = 0.0
+
+  // Optional generic moving-body wakes (zero domain-specific overlays).
+  let wake_str = u.wake_dims.z
+  if wake_count > 0.5 and wake_str > 0.001 {
+    let half_len = max(u.wake_dims.x, 0.5)
+    let beam = max(u.wake_dims.y, 0.5)
+    let trail_len = max(u.wake_dims.w, 4.0)
+    let wind = Vec2(sin(wind_ang), cos(wind_ang))
+    let side = Vec2(wind.y, -wind.x)
+    let q = Vec2(dot(wp.xz, wind), dot(wp.xz, side))
+    let wind_t = sim_t * (0.45 + 0.032 * wind_speed)
+    let clump = water_chop(Vec2(q.x - wind_t * 1.1, q.y) * Vec2(0.34, 0.48)).x
+    let froth = 0.38 + 0.62 * clump
+
+    for wi in 0..4 {
+      if f32(wi) >= wake_count {
+        break
+      }
+      let mut wk = u.wake0
+      if wi == 1 {
+        wk = u.wake1
+      } else if wi == 2 {
+        wk = u.wake2
+      } else if wi == 3 {
+        wk = u.wake3
+      }
+      let speed = length(wk.zw)
+      if speed <= 0.03 {
+        continue
+      }
+      let fwd = wk.zw / max(speed, 0.0001)
+      let rel = wp.xz - wk.xy
+      let aft = half_len - dot(rel, fwd)
+      let lat = abs(dot(rel, Vec2(fwd.y, -fwd.x)))
+      if aft < -beam or aft > trail_len or lat > trail_len * 0.45 {
+        continue
+      }
+
+      let run = max(aft, 0.0)
+      let power = smoothstep(0.03, 0.45, speed) * wake_str
+      let fade = 1.0 - smoothstep(trail_len * 0.25, trail_len, aft)
+      let wander = (clump - 0.5) * 1.1
+
+      let body_len = half_len * 2.0
+      contact = max(
+        contact,
+        (1.0 - smoothstep(body_len * 0.82, body_len * 1.05, aft))
+          * smoothstep(-0.3, 1.4, aft)
+          * (1.0 - smoothstep(beam * 0.72, beam * 1.15, lat))
+      )
+
+      let arm_x = beam * 0.20 + beam * 0.72 * (1.0 - exp(-run * 0.42)) + max(run - half_len, 0.0) * 0.27 + wander * smoothstep(2.0, 12.0, run)
+      let arm_d = (lat - arm_x) / (0.38 + run * 0.034)
+      let arm = exp(-arm_d * arm_d * select(1.3, 0.26, lat < arm_x)) * smoothstep(-0.6, 1.2, aft) * fade
+
+      let behind = max(aft - body_len * 0.85, 0.0)
+      let race_d = (lat + wander * 0.5) / (beam * 0.64 + behind * 0.075)
+      let race = exp(-race_d * race_d * race_d * race_d) * smoothstep(body_len * 0.78, body_len * 0.98, aft)
+      let burst = water_bell(lat / max(beam * 0.58, 0.4)) * water_bell((aft - 0.35) / max(beam * 0.65, 0.4))
+
+      let cover = clamp((arm * (0.46 + 0.44 * exp(-run * 0.070)) + race * 0.80 * exp(-behind * 0.045) + burst * 1.05) * power, 0.0, 0.88)
+      wake_foam = max(wake_foam, water_erode(cover, froth))
+      aerated = max(aerated, (race * exp(-behind * 0.026) + arm * 0.45) * power)
+    }
+
+    let wake_lit = u.foam_col.rgb * (u.horizon_col.rgb * 0.45 + u.sun_col.rgb * (0.65 * u.sun_col.w) + Vec3(0.28))
+    col = col * (1.0 - 0.40 * contact) + u.subsurface_col.rgb * (0.45 * clamp(aerated, 0.0, 1.0))
+    col = mix(col, wake_lit, clamp(wake_foam, 0.0, 1.0) * 0.88)
+  }
+
+  return water_tonemap_output(mix(col, u.horizon_col.rgb, fog), exposure, is_srgb, fin.clip_pos.xy)
+}

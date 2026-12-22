@@ -1,0 +1,755 @@
+// Domain-neutral spatial collision, swept raycast, overlap, and clearance
+// primitives built directly over core/slab.hull.
+
+use "./slab.hull"
+
+fn push_contact(
+  a_idx: i32,
+  b_idx: i32,
+  px: f32,
+  py: f32,
+  pz: f32,
+  nx: f32,
+  ny: f32,
+  nz: f32,
+  penetration: f32,
+  kind: u32
+) -> bool {
+  let n = i32(Contacts.len)
+  if n >= 512 {
+    return false
+  }
+  Contacts.a_idx[n] = a_idx
+  Contacts.b_idx[n] = b_idx
+  Contacts.px[n] = px
+  Contacts.py[n] = py
+  Contacts.pz[n] = pz
+  Contacts.nx[n] = nx
+  Contacts.ny[n] = ny
+  Contacts.nz[n] = nz
+  Contacts.penetration[n] = penetration
+  Contacts.kind[n] = kind
+  Contacts.len = u32(n + 1)
+  return true
+}
+
+fn push_sound(sfx_id: u32, x: f32, y: f32, z: f32, gain: f32, pitch: f32) {
+  let n = i32(SoundEvents.len)
+  if n >= 64 {
+    return
+  }
+  SoundEvents.sfx_id[n] = sfx_id
+  SoundEvents.x[n] = x
+  SoundEvents.y[n] = y
+  SoundEvents.z[n] = z
+  SoundEvents.gain[n] = gain
+  SoundEvents.pitch[n] = pitch
+  SoundEvents.len = u32(n + 1)
+}
+
+fn push_vfx(
+  vfx_id: u32,
+  x: f32,
+  y: f32,
+  z: f32,
+  vx: f32,
+  vy: f32,
+  vz: f32,
+  scale: f32,
+  color_u32: u32
+) {
+  let n = i32(VfxSpawns.len)
+  if n >= 1024 {
+    return
+  }
+  VfxSpawns.vfx_id[n] = vfx_id
+  VfxSpawns.x[n] = x
+  VfxSpawns.y[n] = y
+  VfxSpawns.z[n] = z
+  VfxSpawns.vx[n] = vx
+  VfxSpawns.vy[n] = vy
+  VfxSpawns.vz[n] = vz
+  VfxSpawns.scale[n] = scale
+  VfxSpawns.color_u32[n] = color_u32
+  VfxSpawns.len = u32(n + 1)
+}
+
+fn push_debug_draw(
+  kind: u32,
+  ax: f32,
+  ay: f32,
+  az: f32,
+  bx: f32,
+  by: f32,
+  bz: f32,
+  color_u32: u32
+) {
+  let n = i32(DebugDraws.len)
+  if n >= 512 {
+    return
+  }
+  DebugDraws.kind[n] = kind
+  DebugDraws.ax[n] = ax
+  DebugDraws.ay[n] = ay
+  DebugDraws.az[n] = az
+  DebugDraws.bx[n] = bx
+  DebugDraws.by[n] = by
+  DebugDraws.bz[n] = bz
+  DebugDraws.color_u32[n] = color_u32
+  DebugDraws.len = u32(n + 1)
+}
+
+// O(1) angle wrapping into [-pi, pi] with no loops.
+fn wrap_angle(a: f32) -> f32 {
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  if abs(a) > 1000000.0 {
+    return 0.0
+  }
+  let r = a - floor((a + pi) / tau) * tau
+  return clamp(r, -pi, pi)
+}
+
+// Swept segment vs rotated OBB (yaw around Y) across all active Colliders matching `mask`.
+// Skips only exact collider index `ignore_collider` (pass -1 to test all).
+// Writes closest hit into `RayHit[0]` and returns winning collider index or -1.
+fn raycast_collider_hit(
+  ox: f32,
+  oy: f32,
+  oz: f32,
+  dx: f32,
+  dy: f32,
+  dz: f32,
+  max_t: f32,
+  mask: u32,
+  ignore_collider: i32
+) -> i32 {
+  let mut best_t: f32 = max_t
+  let mut best_idx: i32 = -1
+  let mut best_nx: f32 = 0.0
+  let mut best_ny: f32 = 0.0
+  let mut best_nz: f32 = 0.0
+  let seg_len_sq = dx * dx + dy * dy + dz * dz
+  if seg_len_sq < 0.000001 {
+    RayHit.hit[0] = u32(0)
+    RayHit.t[0] = max_t
+    RayHit.px[0] = 0.0
+    RayHit.py[0] = 0.0
+    RayHit.pz[0] = 0.0
+    RayHit.nx[0] = 0.0
+    RayHit.ny[0] = 0.0
+    RayHit.nz[0] = 0.0
+    RayHit.collider_idx[0] = -1
+    RayHit.owner_idx[0] = -1
+    return -1
+  }
+
+  let mut count = i32(Colliders.len)
+  if count > 2048 {
+    count = 2048
+  }
+  for i in 0..count {
+    if i == ignore_collider {
+      continue
+    }
+    if (Colliders.layer[i] & mask) == u32(0) {
+      continue
+    }
+    let cx = Colliders.pos_x[i]
+    let cy = Colliders.pos_y[i]
+    let cz = Colliders.pos_z[i]
+    let hx = Colliders.half_x[i]
+    let hy = Colliders.half_y[i]
+    let hz = Colliders.half_z[i]
+    let obb_rad = sqrt(hx * hx + hy * hy + hz * hz)
+    let broad_rad = max(Colliders.radius[i], obb_rad) + 0.25
+
+    // Fast bounding-sphere segment reject
+    let rx = cx - ox
+    let ry = cy - oy
+    let rz = cz - oz
+    let proj = clamp((rx * dx + ry * dy + rz * dz) / seg_len_sq, 0.0, best_t)
+    let clx = ox + dx * proj - cx
+    let cly = oy + dy * proj - cy
+    let clz = oz + dz * proj - cz
+    let dist_sq = clx * clx + cly * cly + clz * clz
+    if dist_sq > broad_rad * broad_rad {
+      continue
+    }
+
+    // Transform segment into collider local space (rotate by -yaw in XZ)
+    let cyaw = cos(Colliders.yaw[i])
+    let syaw = sin(Colliders.yaw[i])
+    let rel_x = ox - cx
+    let rel_y = oy - cy
+    let rel_z = oz - cz
+
+    let lox = rel_x * cyaw - rel_z * syaw
+    let loz = rel_x * syaw + rel_z * cyaw
+    let ldx = dx * cyaw - dz * syaw
+    let ldz = dx * syaw + dz * cyaw
+
+    let mut tmin: f32 = 0.0
+    let mut tmax: f32 = best_t
+    let mut hit_axis: i32 = 0
+    let mut hit_sign: f32 = 1.0
+    let mut missed: i32 = 0
+
+    // X slab
+    if abs(ldx) < 0.00001 {
+      if lox < -hx or lox > hx {
+        missed = 1
+      }
+    } else {
+      let inv_x = 1.0 / ldx
+      let mut tx1 = (-hx - lox) * inv_x
+      let mut tx2 = (hx - lox) * inv_x
+      let mut sx: f32 = -1.0
+      if tx1 > tx2 {
+        let tmp = tx1
+        tx1 = tx2
+        tx2 = tmp
+        sx = 1.0
+      }
+      if tx1 > tmin {
+        tmin = tx1
+        hit_axis = 0
+        hit_sign = sx
+      }
+      if tx2 < tmax {
+        tmax = tx2
+      }
+      if tmin > tmax {
+        missed = 1
+      }
+    }
+
+    // Y slab
+    if missed == 0 {
+      if abs(dy) < 0.00001 {
+        if rel_y < -hy or rel_y > hy {
+          missed = 1
+        }
+      } else {
+        let inv_y = 1.0 / dy
+        let mut ty1 = (-hy - rel_y) * inv_y
+        let mut ty2 = (hy - rel_y) * inv_y
+        let mut sy: f32 = -1.0
+        if ty1 > ty2 {
+          let tmp = ty1
+          ty1 = ty2
+          ty2 = tmp
+          sy = 1.0
+        }
+        if ty1 > tmin {
+          tmin = ty1
+          hit_axis = 1
+          hit_sign = sy
+        }
+        if ty2 < tmax {
+          tmax = ty2
+        }
+        if tmin > tmax {
+          missed = 1
+        }
+      }
+    }
+
+    // Z slab
+    if missed == 0 {
+      if abs(ldz) < 0.00001 {
+        if loz < -hz or loz > hz {
+          missed = 1
+        }
+      } else {
+        let inv_z = 1.0 / ldz
+        let mut tz1 = (-hz - loz) * inv_z
+        let mut tz2 = (hz - loz) * inv_z
+        let mut sz: f32 = -1.0
+        if tz1 > tz2 {
+          let tmp = tz1
+          tz1 = tz2
+          tz2 = tmp
+          sz = 1.0
+        }
+        if tz1 > tmin {
+          tmin = tz1
+          hit_axis = 2
+          hit_sign = sz
+        }
+        if tz2 < tmax {
+          tmax = tz2
+        }
+        if tmin > tmax {
+          missed = 1
+        }
+      }
+    }
+
+    if missed == 0 and tmin >= 0.0 and tmin <= best_t {
+      best_t = tmin
+      best_idx = i
+      if hit_axis == 1 {
+        best_nx = 0.0
+        best_ny = hit_sign
+        best_nz = 0.0
+      } else {
+        let mut lnx: f32 = 0.0
+        let mut lnz: f32 = 0.0
+        if hit_axis == 0 {
+          lnx = hit_sign
+        } else {
+          lnz = hit_sign
+        }
+        best_nx = lnx * cyaw + lnz * syaw
+        best_ny = 0.0
+        best_nz = -lnx * syaw + lnz * cyaw
+      }
+    }
+  }
+
+  if best_idx >= 0 and best_idx < 2048 {
+    RayHit.hit[0] = u32(1)
+    RayHit.t[0] = best_t
+    RayHit.px[0] = ox + dx * best_t
+    RayHit.py[0] = oy + dy * best_t
+    RayHit.pz[0] = oz + dz * best_t
+    RayHit.nx[0] = best_nx
+    RayHit.ny[0] = best_ny
+    RayHit.nz[0] = best_nz
+    RayHit.collider_idx[0] = best_idx
+    RayHit.owner_idx[0] = Colliders.owner_idx[best_idx]
+  } else {
+    RayHit.hit[0] = u32(0)
+    RayHit.t[0] = max_t
+    RayHit.px[0] = 0.0
+    RayHit.py[0] = 0.0
+    RayHit.pz[0] = 0.0
+    RayHit.nx[0] = 0.0
+    RayHit.ny[0] = 0.0
+    RayHit.nz[0] = 0.0
+    RayHit.collider_idx[0] = -1
+    RayHit.owner_idx[0] = -1
+  }
+  return clamp(best_idx, -1, 2047)
+}
+
+// Sphere overlap query against layer-masked Colliders.
+// Skips only exact collider index `ignore_collider` (pass -1 to test all).
+// Writes nearest overlapping collider to `RayHit[0]` and returns total count.
+fn overlap_sphere(
+  cx: f32,
+  cy: f32,
+  cz: f32,
+  r: f32,
+  mask: u32,
+  ignore_collider: i32
+) -> i32 {
+  let mut hits: i32 = 0
+  let mut best_d2: f32 = 1000000000.0
+  let mut best_idx: i32 = -1
+  let mut count = i32(Colliders.len)
+  if count > 2048 {
+    count = 2048
+  }
+
+  for i in 0..count {
+    if i == ignore_collider {
+      continue
+    }
+    if (Colliders.layer[i] & mask) == u32(0) {
+      continue
+    }
+    let dx = cx - Colliders.pos_x[i]
+    let dy = cy - Colliders.pos_y[i]
+    let dz = cz - Colliders.pos_z[i]
+    let rr = r + Colliders.radius[i]
+    let d2 = dx * dx + dy * dy + dz * dz
+    if d2 <= rr * rr {
+      if hits < 2048 {
+        hits += 1
+      }
+      if d2 < best_d2 {
+        best_d2 = d2
+        best_idx = i
+      }
+    }
+  }
+
+  if best_idx >= 0 and best_idx < 2048 {
+    RayHit.hit[0] = u32(1)
+    RayHit.t[0] = sqrt(best_d2)
+    RayHit.px[0] = Colliders.pos_x[best_idx]
+    RayHit.py[0] = Colliders.pos_y[best_idx]
+    RayHit.pz[0] = Colliders.pos_z[best_idx]
+    RayHit.nx[0] = 0.0
+    RayHit.ny[0] = 0.0
+    RayHit.nz[0] = 0.0
+    RayHit.collider_idx[0] = best_idx
+    RayHit.owner_idx[0] = Colliders.owner_idx[best_idx]
+  } else {
+    RayHit.hit[0] = u32(0)
+    RayHit.t[0] = 0.0
+    RayHit.px[0] = 0.0
+    RayHit.py[0] = 0.0
+    RayHit.pz[0] = 0.0
+    RayHit.nx[0] = 0.0
+    RayHit.ny[0] = 0.0
+    RayHit.nz[0] = 0.0
+    RayHit.collider_idx[0] = -1
+    RayHit.owner_idx[0] = -1
+  }
+  return clamp(hits, 0, 2048)
+}
+
+// Minimum horizontal clearance from (x, y, z) with radius `r` to nearest
+// SOLID static obstacle (layer 2) overlapping vertically. Supports both
+// spheres (`radius`) and rotated OBBs (`half_x`, `half_z`). Returns 1000000.0
+// if no obstacles overlap vertically.
+fn clearance_at(x: f32, y: f32, z: f32, r: f32) -> f32 {
+  let mut min_clear: f32 = 1000000.0
+  let mut count = i32(Colliders.len)
+  if count > 2048 {
+    count = 2048
+  }
+  for i in 0..count {
+    if (Colliders.prop_flags[i] & u32(1)) == u32(0) {
+      continue
+    }
+    if (Colliders.layer[i] & u32(2)) == u32(0) {
+      continue
+    }
+    let cx = Colliders.pos_x[i]
+    let cy = Colliders.pos_y[i]
+    let cz = Colliders.pos_z[i]
+    let hx = Colliders.half_x[i]
+    let hy = Colliders.half_y[i]
+    let hz = Colliders.half_z[i]
+    let cr = Colliders.radius[i]
+
+    if hy > 0.0 {
+      if abs(y - cy) > hy + r {
+        continue
+      }
+    } else if cr > 0.0 {
+      if abs(y - cy) > cr + r {
+        continue
+      }
+    }
+
+    let mut dist: f32 = 1000000.0
+    if (hx > 0.0 and hz > 0.0) or ((hx > 0.0 or hz > 0.0) and cr <= 0.0) {
+      let cyaw = cos(Colliders.yaw[i])
+      let syaw = sin(Colliders.yaw[i])
+      let rel_x = x - cx
+      let rel_z = z - cz
+      let lx = rel_x * cyaw - rel_z * syaw
+      let lz = rel_x * syaw + rel_z * cyaw
+      let qx = clamp(lx, -hx, hx)
+      let qz = clamp(lz, -hz, hz)
+      let ddx = lx - qx
+      let ddz = lz - qz
+      let out_d2 = ddx * ddx + ddz * ddz
+      if out_d2 > 0.0 {
+        dist = sqrt(out_d2) - r
+      } else {
+        let pen_x = hx - abs(lx)
+        let pen_z = hz - abs(lz)
+        dist = -min(pen_x, pen_z) - r
+      }
+    } else {
+      let dx = x - cx
+      let dz = z - cz
+      dist = sqrt(dx * dx + dz * dz) - cr - r
+    }
+
+    if dist < min_clear {
+      min_clear = dist
+    }
+  }
+  return min_clear
+}
+
+// Opt-in helper for games with circular arena boundaries: horizontal clearance
+// from (x, z) with radius `r` to the circle centered at (cx, cz).
+fn clearance_to_circle(
+  x: f32,
+  z: f32,
+  r: f32,
+  cx: f32,
+  cz: f32,
+  arena_radius: f32
+) -> f32 {
+  let dx = x - cx
+  let dz = z - cz
+  let radial = sqrt(dx * dx + dz * dz)
+  return arena_radius - radial - r
+}
+
+// Opt-in helper for games with circular arena boundaries: emits kind=3 contacts
+// for dynamic SOLID colliders (layer 1) exceeding `arena_radius` around (cx, cz).
+// Returns total boundary contacts detected (may exceed 512 on saturation).
+fn emit_circle_bounds_contacts(cx: f32, cz: f32, arena_radius: f32) -> i32 {
+  let mut emitted: i32 = 0
+  let mut count = i32(Colliders.len)
+  if count > 2048 {
+    count = 2048
+  }
+  for i in 0..count {
+    if (Colliders.layer[i] & u32(1)) == u32(0) {
+      continue
+    }
+    if (Colliders.prop_flags[i] & u32(1)) == u32(0) {
+      continue
+    }
+    let ax = Colliders.pos_x[i]
+    let ay = Colliders.pos_y[i]
+    let az = Colliders.pos_z[i]
+    let ar = Colliders.radius[i]
+    let rx = ax - cx
+    let rz = az - cz
+    let r_dist = sqrt(rx * rx + rz * rz)
+    if r_dist + ar > arena_radius and r_dist > 0.001 {
+      let pen = (r_dist + ar) - arena_radius
+      let nx = -rx / r_dist
+      let nz = -rz / r_dist
+      let _stored = push_contact(
+        Colliders.owner_idx[i],
+        -1,
+        ax,
+        ay,
+        az,
+        nx,
+        0.0,
+        nz,
+        pen,
+        u32(3)
+      )
+      if emitted < 2048 {
+        emitted += 1
+      }
+    }
+  }
+  return clamp(emitted, 0, 2048)
+}
+
+// 3D solid collision phase: tests dynamic SOLID colliders (layer 1) against
+// static SOLID obstacles (layer 2; rotated OBB boxes and spheres) and other
+// dynamic SOLID bodies (layer 1; vertical-gated 3D spheres/capsules).
+// Enforces symmetric Colliders.layer / Colliders.mask filtering for all pairs.
+// Emits deterministic contact records into `Contacts[512, ring]`.
+// kind: 1=dynamic-dynamic, 2=dynamic-static
+// Returns total contacts detected across all pairs (callers can detect > 512 saturation).
+fn resolve_solid_collisions() -> i32 {
+  let mut total_contacts: i32 = 0
+  let mut count = i32(Colliders.len)
+  if count > 2048 {
+    count = 2048
+  }
+  for i in 0..count {
+    let layer_i = Colliders.layer[i]
+    if (layer_i & u32(1)) == u32(0) {
+      continue
+    }
+    if (Colliders.prop_flags[i] & u32(1)) == u32(0) {
+      continue
+    }
+    let mask_i = Colliders.mask[i]
+    let ax = Colliders.pos_x[i]
+    let ay = Colliders.pos_y[i]
+    let az = Colliders.pos_z[i]
+    let ar = Colliders.radius[i]
+    let hy_a = max(Colliders.half_y[i], ar)
+    let cap_a = max(hy_a - ar, 0.0)
+    let owner_a = Colliders.owner_idx[i]
+
+    // Dynamic vs Static obstacles (symmetric layer/mask check)
+    for j in 0..count {
+      let layer_j = Colliders.layer[j]
+      if (layer_j & u32(2)) == u32(0) {
+        continue
+      }
+      if (Colliders.prop_flags[j] & u32(1)) == u32(0) {
+        continue
+      }
+      if (layer_i & Colliders.mask[j]) == u32(0) or (layer_j & mask_i) == u32(0) {
+        continue
+      }
+      let bx = Colliders.pos_x[j]
+      let by = Colliders.pos_y[j]
+      let bz = Colliders.pos_z[j]
+      let hx = Colliders.half_x[j]
+      let hy = Colliders.half_y[j]
+      let hz = Colliders.half_z[j]
+      let br = Colliders.radius[j]
+      let owner_b = Colliders.owner_idx[j]
+
+      let is_obb = (hx > 0.0 and hz > 0.0) or ((hx > 0.0 or hy > 0.0 or hz > 0.0) and br <= 0.0)
+      if is_obb {
+        // Sphere (ax, ay, az, ar) vs rotated OBB (bx, by, bz, hx, hy, hz, byaw)
+        let cyaw = cos(Colliders.yaw[j])
+        let syaw = sin(Colliders.yaw[j])
+        let rel_x = ax - bx
+        let rel_y = ay - by
+        let rel_z = az - bz
+        let lx = rel_x * cyaw - rel_z * syaw
+        let ly = rel_y
+        let lz = rel_x * syaw + rel_z * cyaw
+
+        let qx = clamp(lx, -hx, hx)
+        let qy = clamp(ly, -hy, hy)
+        let qz = clamp(lz, -hz, hz)
+        let ddx = lx - qx
+        let ddy = ly - qy
+        let ddz = lz - qz
+        let d2 = ddx * ddx + ddy * ddy + ddz * ddz
+
+        if d2 < ar * ar {
+          let mut lnx: f32 = 0.0
+          let mut lny: f32 = 0.0
+          let mut lnz: f32 = 0.0
+          let mut pen: f32 = 0.0
+          if d2 > 0.000001 {
+            let d = sqrt(d2)
+            lnx = ddx / d
+            lny = ddy / d
+            lnz = ddz / d
+            pen = ar - d
+          } else {
+            let pen_x = hx - abs(lx)
+            let pen_y = hy - abs(ly)
+            let pen_z = hz - abs(lz)
+            if pen_x <= pen_z and (hy <= 0.0 or pen_x <= pen_y) {
+              if lx < 0.0 {
+                lnx = -1.0
+              } else {
+                lnx = 1.0
+              }
+              pen = pen_x + ar
+            } else if hy > 0.0 and pen_y <= pen_x and pen_y <= pen_z {
+              if ly < 0.0 {
+                lny = -1.0
+              } else {
+                lny = 1.0
+              }
+              pen = pen_y + ar
+            } else {
+              if lz < 0.0 {
+                lnz = -1.0
+              } else {
+                lnz = 1.0
+              }
+              pen = pen_z + ar
+            }
+          }
+          let wnx = lnx * cyaw + lnz * syaw
+          let wny = lny
+          let wnz = -lnx * syaw + lnz * cyaw
+          let px = bx + qx * cyaw + qz * syaw
+          let py = by + qy
+          let pz = bz - qx * syaw + qz * cyaw
+          let _stored = push_contact(owner_a, owner_b, px, py, pz, wnx, wny, wnz, pen, u32(2))
+          if total_contacts < 1000000 {
+            total_contacts += 1
+          }
+        }
+      } else {
+        // 3D sphere vs pure sphere static collider
+        let dx = ax - bx
+        let dy = ay - by
+        let dz = az - bz
+        let min_d = ar + br
+        let d2 = dx * dx + dy * dy + dz * dz
+        if d2 < min_d * min_d {
+          let mut nx: f32 = 1.0
+          let mut ny: f32 = 0.0
+          let mut nz: f32 = 0.0
+          let mut pen: f32 = min_d
+          if d2 > 0.000001 {
+            let d = sqrt(d2)
+            nx = dx / d
+            ny = dy / d
+            nz = dz / d
+            pen = min_d - d
+          }
+          let px = bx + nx * br
+          let py = by + ny * br
+          let pz = bz + nz * br
+          let _stored = push_contact(owner_a, owner_b, px, py, pz, nx, ny, nz, pen, u32(2))
+          if total_contacts < 1000000 {
+            total_contacts += 1
+          }
+        }
+      }
+    }
+
+    // Dynamic vs Dynamic (i < j, symmetric layer/mask check, 3D sphere/capsule)
+    let start_j = i + 1
+    for j in start_j..count {
+      let layer_j = Colliders.layer[j]
+      if (layer_j & u32(1)) == u32(0) {
+        continue
+      }
+      if (Colliders.prop_flags[j] & u32(1)) == u32(0) {
+        continue
+      }
+      if (layer_i & Colliders.mask[j]) == u32(0) or (layer_j & mask_i) == u32(0) {
+        continue
+      }
+      let bx = Colliders.pos_x[j]
+      let by = Colliders.pos_y[j]
+      let bz = Colliders.pos_z[j]
+      let br = Colliders.radius[j]
+      let hy_b = max(Colliders.half_y[j], br)
+      let dy = ay - by
+      if abs(dy) >= hy_a + hy_b {
+        continue
+      }
+
+      let cap_b = max(hy_b - br, 0.0)
+      let mut cy_diff: f32 = 0.0
+      if ay - cap_a > by + cap_b {
+        cy_diff = (ay - cap_a) - (by + cap_b)
+      } else if by - cap_b > ay + cap_a {
+        cy_diff = (ay + cap_a) - (by - cap_b)
+      }
+
+      let dx = ax - bx
+      let dz = az - bz
+      let min_d = ar + br
+      let d2 = dx * dx + cy_diff * cy_diff + dz * dz
+      if d2 < min_d * min_d {
+        let mut nx: f32 = 1.0
+        let mut ny: f32 = 0.0
+        let mut nz: f32 = 0.0
+        let mut pen: f32 = min_d
+        if d2 > 0.000001 {
+          let d = sqrt(d2)
+          nx = dx / d
+          ny = cy_diff / d
+          nz = dz / d
+          pen = min_d - d
+        }
+        let px = 0.5 * (ax + bx)
+        let py = 0.5 * (ay + by)
+        let pz = 0.5 * (az + bz)
+        let _stored = push_contact(
+          owner_a,
+          Colliders.owner_idx[j],
+          px,
+          py,
+          pz,
+          nx,
+          ny,
+          nz,
+          pen,
+          u32(1)
+        )
+        if total_contacts < 1000000 {
+          total_contacts += 1
+        }
+      }
+    }
+  }
+  return clamp(total_contacts, 0, 1000000)
+}

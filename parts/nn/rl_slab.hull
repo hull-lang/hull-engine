@@ -1,0 +1,34 @@
+// Reusable reinforcement-learning & episode-telemetry SoA tables for @hull-lang/engine/parts/nn.
+// Kept out of core/slab.hull so non-RL games remain strictly domain-neutral.
+
+// Zero-copy normalized [-1, 1] observation slab: 32 actors x 64 floats.
+hull AgentObs[32] {
+  obs: [2048]f32
+}
+
+// Episode lifecycle & reward telemetry (outcome: 0=running, 1..N=terminal outcomes).
+hull Episode[1] {
+  done: u32
+  truncated: u32
+  outcome: u32
+  reward: f32
+  score: f32
+  progress: f32
+  step: u32
+}
+
+fn rl_reset_slab() {
+  AgentObs.len = u32(0)
+  for i in 0..2048 {
+    AgentObs.obs[i] = 0.0
+  }
+
+  Episode.len = u32(1)
+  Episode.done[0] = u32(0)
+  Episode.truncated[0] = u32(0)
+  Episode.outcome[0] = u32(0)
+  Episode.reward[0] = 0.0
+  Episode.score[0] = 0.0
+  Episode.progress[0] = 0.0
+  Episode.step[0] = u32(0)
+}

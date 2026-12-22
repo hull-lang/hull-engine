@@ -1,0 +1,383 @@
+// Pure @shared domain-neutral 4-wave ocean/water surface: 100% bit-exact between
+// Wasm CPU buoyancy and WGSL vertex/fragment shaders via scalar-only `@shared fn`.
+// Zero 0.45 amplitude floor: amp_scale = 0.0 yields exact 0.0 glass water.
+
+hull WaveParams[1] {
+  amp_scale: f32
+  foam_height_max: f32
+  foam_height_min: f32
+  foam_slope_max: f32
+  foam_slope_min: f32
+  w0_amp: f32
+  w0_dx: f32
+  w0_dz: f32
+  w0_freq: f32
+  w0_speed: f32
+  w0_steep: f32
+  w1_amp: f32
+  w1_dx: f32
+  w1_dz: f32
+  w1_freq: f32
+  w1_speed: f32
+  w1_steep: f32
+  w2_amp: f32
+  w2_dx: f32
+  w2_dz: f32
+  w2_freq: f32
+  w2_speed: f32
+  w2_steep: f32
+  w3_amp: f32
+  w3_dx: f32
+  w3_dz: f32
+  w3_freq: f32
+  w3_speed: f32
+  w3_steep: f32
+}
+
+// Initializes `WaveParams[0]` with one of 4 presets:
+// 0 = calm (~0.06 m ripples), 1 = swell (~0.5 m rolling),
+// 2 = storm (4-wave North Atlantic spectrum), 3 = flat (0.0 m glass).
+fn init_wave_preset(preset_id: u32) {
+  WaveParams.len = u32(1)
+  // Canonical 4-wave directional spectrum
+  WaveParams.w0_dx[0] = 0.0
+  WaveParams.w0_dz[0] = 1.0
+  WaveParams.w0_freq[0] = 0.075
+  WaveParams.w0_speed[0] = 1.35
+  WaveParams.w0_amp[0] = 1.15
+
+  WaveParams.w1_dx[0] = 0.58
+  WaveParams.w1_dz[0] = 0.81
+  WaveParams.w1_freq[0] = 0.115
+  WaveParams.w1_speed[0] = 1.72
+  WaveParams.w1_amp[0] = 0.52
+
+  WaveParams.w2_dx[0] = -0.58
+  WaveParams.w2_dz[0] = 0.81
+  WaveParams.w2_freq[0] = 0.128
+  WaveParams.w2_speed[0] = 1.88
+  WaveParams.w2_amp[0] = 0.48
+
+  WaveParams.w3_dx[0] = 0.0
+  WaveParams.w3_dz[0] = -1.0
+  WaveParams.w3_freq[0] = 0.26
+  WaveParams.w3_speed[0] = 2.75
+  WaveParams.w3_amp[0] = 0.16
+
+  WaveParams.foam_height_min[0] = 0.65
+  WaveParams.foam_height_max[0] = 1.85
+  WaveParams.foam_slope_min[0] = 0.16
+  WaveParams.foam_slope_max[0] = 0.42
+
+  if preset_id == u32(0) {
+    // Calm ripples (~0.06 m)
+    WaveParams.amp_scale[0] = 0.04
+    WaveParams.w0_steep[0] = 0.10
+    WaveParams.w1_steep[0] = 0.08
+    WaveParams.w2_steep[0] = 0.08
+    WaveParams.w3_steep[0] = 0.06
+  } else if preset_id == u32(1) {
+    // Rolling swell (~0.5 m)
+    WaveParams.amp_scale[0] = 0.45
+    WaveParams.w0_steep[0] = 0.18
+    WaveParams.w1_steep[0] = 0.16
+    WaveParams.w2_steep[0] = 0.16
+    WaveParams.w3_steep[0] = 0.12
+  } else if preset_id == u32(2) {
+    // Heavy storm (exact 4-wave North Atlantic spectrum)
+    WaveParams.amp_scale[0] = 1.17
+    WaveParams.w0_steep[0] = 0.28
+    WaveParams.w1_steep[0] = 0.24
+    WaveParams.w2_steep[0] = 0.24
+    WaveParams.w3_steep[0] = 0.18
+  } else {
+    // Flat glass (0.0 m)
+    WaveParams.amp_scale[0] = 0.0
+    WaveParams.w0_steep[0] = 0.0
+    WaveParams.w1_steep[0] = 0.0
+    WaveParams.w2_steep[0] = 0.0
+    WaveParams.w3_steep[0] = 0.0
+  }
+}
+
+// Single wave component height (scalar-only @shared fn).
+@shared
+fn wave_comp_height(
+  x: f32,
+  z: f32,
+  t: f32,
+  dx: f32,
+  dz: f32,
+  freq: f32,
+  speed: f32,
+  amp: f32,
+  steep: f32
+) -> f32 {
+  let p = (x * dx + z * dz) * freq + t * speed
+  let s = sin(p)
+  return amp * (s + steep * (s * s - 0.5))
+}
+
+// Single wave component analytical dH/dx (scalar-only @shared fn).
+@shared
+fn wave_comp_slope_x(
+  x: f32,
+  z: f32,
+  t: f32,
+  dx: f32,
+  dz: f32,
+  freq: f32,
+  speed: f32,
+  amp: f32,
+  steep: f32
+) -> f32 {
+  let p = (x * dx + z * dz) * freq + t * speed
+  return amp * cos(p) * (1.0 + 2.0 * steep * sin(p)) * (dx * freq)
+}
+
+// Single wave component analytical dH/dz (scalar-only @shared fn).
+@shared
+fn wave_comp_slope_z(
+  x: f32,
+  z: f32,
+  t: f32,
+  dx: f32,
+  dz: f32,
+  freq: f32,
+  speed: f32,
+  amp: f32,
+  steep: f32
+) -> f32 {
+  let p = (x * dx + z * dz) * freq + t * speed
+  return amp * cos(p) * (1.0 + 2.0 * steep * sin(p)) * (dz * freq)
+}
+
+// Fully parameterized 4-wave height (all scalar f32 arguments, bit-exact on Wasm & WGSL).
+@shared
+fn wave_height_ex(
+  x: f32,
+  z: f32,
+  t: f32,
+  amp_scale: f32,
+  w0_dx: f32, w0_dz: f32, w0_freq: f32, w0_speed: f32, w0_amp: f32, w0_steep: f32,
+  w1_dx: f32, w1_dz: f32, w1_freq: f32, w1_speed: f32, w1_amp: f32, w1_steep: f32,
+  w2_dx: f32, w2_dz: f32, w2_freq: f32, w2_speed: f32, w2_amp: f32, w2_steep: f32,
+  w3_dx: f32, w3_dz: f32, w3_freq: f32, w3_speed: f32, w3_amp: f32, w3_steep: f32
+) -> f32 {
+  let scale = max(amp_scale, 0.0)
+  if scale <= 0.0 {
+    return 0.0
+  }
+  let h0 = wave_comp_height(x, z, t, w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep)
+  let h1 = wave_comp_height(x, z, t, w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep)
+  let h2 = wave_comp_height(x, z, t, w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep)
+  let h3 = wave_comp_height(x, z, t, w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep)
+  return (h0 + h1 + h2 + h3) * scale
+}
+
+@shared
+fn wave_slope_x_ex(
+  x: f32,
+  z: f32,
+  t: f32,
+  amp_scale: f32,
+  w0_dx: f32, w0_dz: f32, w0_freq: f32, w0_speed: f32, w0_amp: f32, w0_steep: f32,
+  w1_dx: f32, w1_dz: f32, w1_freq: f32, w1_speed: f32, w1_amp: f32, w1_steep: f32,
+  w2_dx: f32, w2_dz: f32, w2_freq: f32, w2_speed: f32, w2_amp: f32, w2_steep: f32,
+  w3_dx: f32, w3_dz: f32, w3_freq: f32, w3_speed: f32, w3_amp: f32, w3_steep: f32
+) -> f32 {
+  let scale = max(amp_scale, 0.0)
+  if scale <= 0.0 {
+    return 0.0
+  }
+  let d0 = wave_comp_slope_x(x, z, t, w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep)
+  let d1 = wave_comp_slope_x(x, z, t, w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep)
+  let d2 = wave_comp_slope_x(x, z, t, w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep)
+  let d3 = wave_comp_slope_x(x, z, t, w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep)
+  return (d0 + d1 + d2 + d3) * scale
+}
+
+@shared
+fn wave_slope_z_ex(
+  x: f32,
+  z: f32,
+  t: f32,
+  amp_scale: f32,
+  w0_dx: f32, w0_dz: f32, w0_freq: f32, w0_speed: f32, w0_amp: f32, w0_steep: f32,
+  w1_dx: f32, w1_dz: f32, w1_freq: f32, w1_speed: f32, w1_amp: f32, w1_steep: f32,
+  w2_dx: f32, w2_dz: f32, w2_freq: f32, w2_speed: f32, w2_amp: f32, w2_steep: f32,
+  w3_dx: f32, w3_dz: f32, w3_freq: f32, w3_speed: f32, w3_amp: f32, w3_steep: f32
+) -> f32 {
+  let scale = max(amp_scale, 0.0)
+  if scale <= 0.0 {
+    return 0.0
+  }
+  let d0 = wave_comp_slope_z(x, z, t, w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep)
+  let d1 = wave_comp_slope_z(x, z, t, w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep)
+  let d2 = wave_comp_slope_z(x, z, t, w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep)
+  let d3 = wave_comp_slope_z(x, z, t, w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep)
+  return (d0 + d1 + d2 + d3) * scale
+}
+
+@shared
+fn wave_normal_x_ex(
+  x: f32,
+  z: f32,
+  t: f32,
+  amp_scale: f32,
+  w0_dx: f32, w0_dz: f32, w0_freq: f32, w0_speed: f32, w0_amp: f32, w0_steep: f32,
+  w1_dx: f32, w1_dz: f32, w1_freq: f32, w1_speed: f32, w1_amp: f32, w1_steep: f32,
+  w2_dx: f32, w2_dz: f32, w2_freq: f32, w2_speed: f32, w2_amp: f32, w2_steep: f32,
+  w3_dx: f32, w3_dz: f32, w3_freq: f32, w3_speed: f32, w3_amp: f32, w3_steep: f32
+) -> f32 {
+  let dx = wave_slope_x_ex(
+    x, z, t, amp_scale,
+    w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep,
+    w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep,
+    w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep,
+    w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep
+  )
+  let dz = wave_slope_z_ex(
+    x, z, t, amp_scale,
+    w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep,
+    w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep,
+    w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep,
+    w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep
+  )
+  let inv = 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+  return -dx * inv
+}
+
+@shared
+fn wave_normal_z_ex(
+  x: f32,
+  z: f32,
+  t: f32,
+  amp_scale: f32,
+  w0_dx: f32, w0_dz: f32, w0_freq: f32, w0_speed: f32, w0_amp: f32, w0_steep: f32,
+  w1_dx: f32, w1_dz: f32, w1_freq: f32, w1_speed: f32, w1_amp: f32, w1_steep: f32,
+  w2_dx: f32, w2_dz: f32, w2_freq: f32, w2_speed: f32, w2_amp: f32, w2_steep: f32,
+  w3_dx: f32, w3_dz: f32, w3_freq: f32, w3_speed: f32, w3_amp: f32, w3_steep: f32
+) -> f32 {
+  let dx = wave_slope_x_ex(
+    x, z, t, amp_scale,
+    w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep,
+    w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep,
+    w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep,
+    w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep
+  )
+  let dz = wave_slope_z_ex(
+    x, z, t, amp_scale,
+    w0_dx, w0_dz, w0_freq, w0_speed, w0_amp, w0_steep,
+    w1_dx, w1_dz, w1_freq, w1_speed, w1_amp, w1_steep,
+    w2_dx, w2_dz, w2_freq, w2_speed, w2_amp, w2_steep,
+    w3_dx, w3_dz, w3_freq, w3_speed, w3_amp, w3_steep
+  )
+  let inv = 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+  return -dz * inv
+}
+
+// Canonical 4-wave helpers with ZERO 0.45 amplitude floor.
+// amp_scale = 0.0 -> 0.0 flat; 0.05 -> ~0.05 m calm; 0.45 -> rolling swell; 1.17 -> heavy storm.
+fn wave_height_params(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  if WaveParams.len == 0 {
+    init_wave_preset(u32(2))
+  }
+  return wave_height_ex(
+    x, z, t, amp_scale,
+    WaveParams.w0_dx[0], WaveParams.w0_dz[0], WaveParams.w0_freq[0], WaveParams.w0_speed[0], WaveParams.w0_amp[0], WaveParams.w0_steep[0],
+    WaveParams.w1_dx[0], WaveParams.w1_dz[0], WaveParams.w1_freq[0], WaveParams.w1_speed[0], WaveParams.w1_amp[0], WaveParams.w1_steep[0],
+    WaveParams.w2_dx[0], WaveParams.w2_dz[0], WaveParams.w2_freq[0], WaveParams.w2_speed[0], WaveParams.w2_amp[0], WaveParams.w2_steep[0],
+    WaveParams.w3_dx[0], WaveParams.w3_dz[0], WaveParams.w3_freq[0], WaveParams.w3_speed[0], WaveParams.w3_amp[0], WaveParams.w3_steep[0]
+  )
+}
+
+fn wave_normal_x_params(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  if WaveParams.len == 0 {
+    init_wave_preset(u32(2))
+  }
+  return wave_normal_x_ex(
+    x, z, t, amp_scale,
+    WaveParams.w0_dx[0], WaveParams.w0_dz[0], WaveParams.w0_freq[0], WaveParams.w0_speed[0], WaveParams.w0_amp[0], WaveParams.w0_steep[0],
+    WaveParams.w1_dx[0], WaveParams.w1_dz[0], WaveParams.w1_freq[0], WaveParams.w1_speed[0], WaveParams.w1_amp[0], WaveParams.w1_steep[0],
+    WaveParams.w2_dx[0], WaveParams.w2_dz[0], WaveParams.w2_freq[0], WaveParams.w2_speed[0], WaveParams.w2_amp[0], WaveParams.w2_steep[0],
+    WaveParams.w3_dx[0], WaveParams.w3_dz[0], WaveParams.w3_freq[0], WaveParams.w3_speed[0], WaveParams.w3_amp[0], WaveParams.w3_steep[0]
+  )
+}
+
+fn wave_normal_z_params(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  if WaveParams.len == 0 {
+    init_wave_preset(u32(2))
+  }
+  return wave_normal_z_ex(
+    x, z, t, amp_scale,
+    WaveParams.w0_dx[0], WaveParams.w0_dz[0], WaveParams.w0_freq[0], WaveParams.w0_speed[0], WaveParams.w0_amp[0], WaveParams.w0_steep[0],
+    WaveParams.w1_dx[0], WaveParams.w1_dz[0], WaveParams.w1_freq[0], WaveParams.w1_speed[0], WaveParams.w1_amp[0], WaveParams.w1_steep[0],
+    WaveParams.w2_dx[0], WaveParams.w2_dz[0], WaveParams.w2_freq[0], WaveParams.w2_speed[0], WaveParams.w2_amp[0], WaveParams.w2_steep[0],
+    WaveParams.w3_dx[0], WaveParams.w3_dz[0], WaveParams.w3_freq[0], WaveParams.w3_speed[0], WaveParams.w3_amp[0], WaveParams.w3_steep[0]
+  )
+}
+
+@shared
+fn wave_height(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  return wave_height_ex(
+    x, z, t, amp_scale,
+    0.0, 1.0, 0.075, 1.35, 1.15, 0.28,
+    0.58, 0.81, 0.115, 1.72, 0.52, 0.24,
+    -0.58, 0.81, 0.128, 1.88, 0.48, 0.24,
+    0.0, -1.0, 0.26, 2.75, 0.16, 0.18
+  )
+}
+
+@shared
+fn wave_slope_x(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  return wave_slope_x_ex(
+    x, z, t, amp_scale,
+    0.0, 1.0, 0.075, 1.35, 1.15, 0.28,
+    0.58, 0.81, 0.115, 1.72, 0.52, 0.24,
+    -0.58, 0.81, 0.128, 1.88, 0.48, 0.24,
+    0.0, -1.0, 0.26, 2.75, 0.16, 0.18
+  )
+}
+
+@shared
+fn wave_slope_z(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  return wave_slope_z_ex(
+    x, z, t, amp_scale,
+    0.0, 1.0, 0.075, 1.35, 1.15, 0.28,
+    0.58, 0.81, 0.115, 1.72, 0.52, 0.24,
+    -0.58, 0.81, 0.128, 1.88, 0.48, 0.24,
+    0.0, -1.0, 0.26, 2.75, 0.16, 0.18
+  )
+}
+
+@shared
+fn wave_normal_x(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  let dx = wave_slope_x(x, z, t, amp_scale)
+  let dz = wave_slope_z(x, z, t, amp_scale)
+  let inv = 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+  return -dx * inv
+}
+
+@shared
+fn wave_normal_z(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  let dx = wave_slope_x(x, z, t, amp_scale)
+  let dz = wave_slope_z(x, z, t, amp_scale)
+  let inv = 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+  return -dz * inv
+}
+
+@shared
+fn wave_foam(x: f32, z: f32, t: f32, amp_scale: f32) -> f32 {
+  let scale = max(amp_scale, 0.0)
+  if scale <= 0.0001 {
+    return 0.0
+  }
+  let h = wave_height(x, z, t, scale)
+  let dx = wave_slope_x(x, z, t, scale)
+  let dz = wave_slope_z(x, z, t, scale)
+  let slope = sqrt(dx * dx + dz * dz)
+  let crest = smoothstep(0.65, 1.85, h)
+  let steep = smoothstep(0.16, 0.42, slope)
+  return clamp((crest * 0.72 + steep * 0.55) * min(scale, 1.5), 0.0, 1.0)
+}

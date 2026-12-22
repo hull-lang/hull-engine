@@ -1,0 +1,41 @@
+// Domain-neutral debug line-list render shader compiled via `.hull?render`.
+// Reads DebugDraws[512, ring] storage buffer directly with zero hand-written WGSL.
+
+use "../slab.hull"
+
+uniform hull DebugUniforms[1] {
+  view_proj: Mat4
+  flags0: Vec4
+}
+
+@varying struct DebugVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) color: Vec4
+}
+
+@vertex fn vs_debug(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: DebugUniforms,
+  d: DebugDraws,
+) -> DebugVsOut {
+  let idx = ii & u32(511)
+  let is_b = (vi & 1u) != 0u
+  let px = select(d.ax[idx], d.bx[idx], is_b)
+  let py = select(d.ay[idx], d.by[idx], is_b)
+  let pz = select(d.az[idx], d.bz[idx], is_b)
+  let c = d.color_u32[idx]
+  let r = f32(c & 255u) / 255.0
+  let g = f32((c >> 8u) & 255u) / 255.0
+  let b = f32((c >> 16u) & 255u) / 255.0
+  let a = f32((c >> 24u) & 255u) / 255.0
+  let cp = u.view_proj * Vec4(px, py, pz, 1.0)
+  return DebugVsOut(cp, Vec4(r, g, b, max(a, 0.01) * u.flags0.x))
+}
+
+@fragment fn fs_debug(fin: DebugVsOut) -> Vec4 {
+  if fin.color.a < 0.005 {
+    discard
+  }
+  return fin.color
+}

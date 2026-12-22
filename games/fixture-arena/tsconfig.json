@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../../dist/types/fixture-arena"
+  },
+  "references": [{ "path": "../../core" }],
+  "include": ["**/*.ts", "../../.hull-types/fixture-arena.d.ts"]
+}

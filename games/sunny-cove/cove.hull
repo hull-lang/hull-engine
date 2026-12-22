@@ -1,0 +1,432 @@
+// Second non-naval proof game: Sunny Cove.
+// Consumes core/slab.hull, core/physics.hull, parts/water/{surface,buoyancy}.hull,
+// and parts/nn/rl_slab.hull with zero combat or naval logic.
+
+use "../../core/slab.hull"
+use "../../core/physics.hull"
+use "../../parts/water/surface.hull"
+use "../../parts/water/buoyancy.hull"
+use "../../parts/nn/rl_slab.hull"
+
+@budget(hull_kb: 512, tables: 20)
+
+hull CoveState[1] {
+  seed: u32
+  beacon_x: f32
+  beacon_z: f32
+  pier_top_ny: f32
+  contacts_last: i32
+}
+
+hull Buoy[1] {
+  x: f32
+  y: f32
+  z: f32
+  vx: f32
+  vy: f32
+  vz: f32
+  yaw: f32
+  pitch: f32
+  roll: f32
+}
+
+fn sync_buoy_collider() {
+  Colliders.pos_x[0] = Buoy.x[0]
+  Colliders.pos_y[0] = Buoy.y[0]
+  Colliders.pos_z[0] = Buoy.z[0]
+  Colliders.yaw[0] = Buoy.yaw[0]
+}
+
+fn pack_cove_obs(sim_t: f32) {
+  let bx = Buoy.x[0]
+  let by = Buoy.y[0]
+  let bz = Buoy.z[0]
+  let dx = CoveState.beacon_x[0] - bx
+  let dz = CoveState.beacon_z[0] - bz
+  let dist = sqrt(dx * dx + dz * dz)
+  let amp = WaveParams.amp_scale[0]
+  let wh = wave_height(bx, bz, sim_t, amp)
+  let wnx = wave_normal_x(bx, bz, sim_t, amp)
+  let wnz = wave_normal_z(bx, bz, sim_t, amp)
+  let clear = clearance_at(bx, by, bz, 1.2)
+
+  AgentObs.obs[0] = clamp(bx / 32.0, -1.0, 1.0)
+  AgentObs.obs[1] = clamp(by / 10.0, -1.0, 1.0)
+  AgentObs.obs[2] = clamp(bz / 32.0, -1.0, 1.0)
+  AgentObs.obs[3] = clamp(Buoy.vx[0] / 12.0, -1.0, 1.0)
+  AgentObs.obs[4] = clamp(Buoy.vy[0] / 12.0, -1.0, 1.0)
+  AgentObs.obs[5] = clamp(Buoy.vz[0] / 12.0, -1.0, 1.0)
+  AgentObs.obs[6] = sin(Buoy.yaw[0])
+  AgentObs.obs[7] = cos(Buoy.yaw[0])
+  AgentObs.obs[8] = clamp(Buoy.pitch[0] / 1.5707964, -1.0, 1.0)
+  AgentObs.obs[9] = clamp(Buoy.roll[0] / 1.5707964, -1.0, 1.0)
+  AgentObs.obs[10] = clamp(dx / 32.0, -1.0, 1.0)
+  AgentObs.obs[11] = clamp(dz / 32.0, -1.0, 1.0)
+  AgentObs.obs[12] = clamp(dist / 40.0, -1.0, 1.0)
+  AgentObs.obs[13] = clamp(wh / 2.0, -1.0, 1.0)
+  AgentObs.obs[14] = clamp(wnx, -1.0, 1.0)
+  AgentObs.obs[15] = clamp(wnz, -1.0, 1.0)
+  AgentObs.obs[16] = clamp(clear / 20.0, -1.0, 1.0)
+  AgentObs.obs[17] = clamp(CoveState.pier_top_ny[0], -1.0, 1.0)
+  AgentObs.obs[18] = clamp(Input.axis_x[0], -1.0, 1.0)
+  AgentObs.obs[19] = clamp(Input.axis_y[0], -1.0, 1.0)
+  for k in 20..64 {
+    AgentObs.obs[k] = 0.0
+  }
+  AgentObs.len = u32(1)
+}
+
+fn sync_cove_transforms() {
+  // Slot 0: Floating buoy
+  Transforms.pos_x[0] = Buoy.x[0]
+  Transforms.pos_y[0] = Buoy.y[0]
+  Transforms.pos_z[0] = Buoy.z[0]
+  Transforms.yaw[0] = Buoy.yaw[0]
+  Transforms.pitch[0] = Buoy.pitch[0]
+  Transforms.roll[0] = Buoy.roll[0]
+  Transforms.scale[0] = 1.0
+  Transforms.flags[0] = u32(1)
+
+  // Slot 1: High-altitude survey marker directly above buoy start
+  Transforms.pos_x[1] = Colliders.pos_x[1]
+  Transforms.pos_y[1] = Colliders.pos_y[1]
+  Transforms.pos_z[1] = Colliders.pos_z[1]
+  Transforms.yaw[1] = 0.0
+  Transforms.pitch[1] = 0.0
+  Transforms.roll[1] = 0.0
+  Transforms.scale[1] = 1.0
+  Transforms.flags[1] = u32(2)
+
+  // Slot 2: Rotated OBB wooden pier wall
+  Transforms.pos_x[2] = Colliders.pos_x[2]
+  Transforms.pos_y[2] = Colliders.pos_y[2]
+  Transforms.pos_z[2] = Colliders.pos_z[2]
+  Transforms.yaw[2] = Colliders.yaw[2]
+  Transforms.pitch[2] = 0.0
+  Transforms.roll[2] = 0.0
+  Transforms.scale[2] = 1.0
+  Transforms.flags[2] = u32(3)
+
+  // Slot 3: Submerged reef block
+  Transforms.pos_x[3] = Colliders.pos_x[3]
+  Transforms.pos_y[3] = Colliders.pos_y[3]
+  Transforms.pos_z[3] = Colliders.pos_z[3]
+  Transforms.yaw[3] = 0.0
+  Transforms.pitch[3] = 0.0
+  Transforms.roll[3] = 0.0
+  Transforms.scale[3] = 1.0
+  Transforms.flags[3] = u32(4)
+
+  // Slot 4: Goal beacon
+  Transforms.pos_x[4] = CoveState.beacon_x[0]
+  Transforms.pos_y[4] = 0.0
+  Transforms.pos_z[4] = CoveState.beacon_z[0]
+  Transforms.yaw[4] = 0.0
+  Transforms.pitch[4] = 0.0
+  Transforms.roll[4] = 0.0
+  Transforms.scale[4] = 1.0
+  Transforms.flags[4] = u32(5)
+
+  Transforms.len = u32(5)
+}
+
+fn emit_cove_debug_draws() {
+  // Buoy 3D cross (ABGR: warm yellow)
+  let bx = Buoy.x[0]
+  let by = Buoy.y[0]
+  let bz = Buoy.z[0]
+  let buoy_col: u32 = u32(4281597951)
+  push_debug_draw(u32(1), bx - 1.4, by, bz, bx + 1.4, by, bz, buoy_col)
+  push_debug_draw(u32(1), bx, by - 1.0, bz, bx, by + 2.2, bz, buoy_col)
+  push_debug_draw(u32(1), bx, by, bz - 1.4, bx, by, bz + 1.4, buoy_col)
+
+  // Rotated pier OBB outline (ABGR: sand wood)
+  let px = Colliders.pos_x[2]
+  let py = Colliders.pos_y[2]
+  let pz = Colliders.pos_z[2]
+  let hx = Colliders.half_x[2]
+  let hy = Colliders.half_y[2]
+  let hz = Colliders.half_z[2]
+  let cy = cos(Colliders.yaw[2])
+  let sy = sin(Colliders.yaw[2])
+
+  let c0x = px + (-hx) * cy + (-hz) * sy
+  let c0z = pz - (-hx) * sy + (-hz) * cy
+  let c1x = px + hx * cy + (-hz) * sy
+  let c1z = pz - hx * sy + (-hz) * cy
+  let c2x = px + hx * cy + hz * sy
+  let c2z = pz - hx * sy + hz * cy
+  let c3x = px + (-hx) * cy + hz * sy
+  let c3z = pz - (-hx) * sy + hz * cy
+  let top_y = py + hy
+  let bot_y = py - hy
+  let pier_col: u32 = u32(4287148512)
+
+  push_debug_draw(u32(1), c0x, top_y, c0z, c1x, top_y, c1z, pier_col)
+  push_debug_draw(u32(1), c1x, top_y, c1z, c2x, top_y, c2z, pier_col)
+  push_debug_draw(u32(1), c2x, top_y, c2z, c3x, top_y, c3z, pier_col)
+  push_debug_draw(u32(1), c3x, top_y, c3z, c0x, top_y, c0z, pier_col)
+
+  push_debug_draw(u32(1), c0x, bot_y, c0z, c1x, bot_y, c1z, pier_col)
+  push_debug_draw(u32(1), c1x, bot_y, c1z, c2x, bot_y, c2z, pier_col)
+  push_debug_draw(u32(1), c2x, bot_y, c2z, c3x, bot_y, c3z, pier_col)
+  push_debug_draw(u32(1), c3x, bot_y, c3z, c0x, bot_y, c0z, pier_col)
+
+  push_debug_draw(u32(1), c0x, bot_y, c0z, c0x, top_y, c0z, pier_col)
+  push_debug_draw(u32(1), c1x, bot_y, c1z, c1x, top_y, c1z, pier_col)
+  push_debug_draw(u32(1), c2x, bot_y, c2z, c2x, top_y, c2z, pier_col)
+  push_debug_draw(u32(1), c3x, bot_y, c3z, c3x, top_y, c3z, pier_col)
+
+  // Goal beacon spire (ABGR: bright cyan)
+  let gx = CoveState.beacon_x[0]
+  let gz = CoveState.beacon_z[0]
+  let beacon_col: u32 = u32(4294959136)
+  push_debug_draw(u32(1), gx, 0.0, gz, gx, 6.0, gz, beacon_col)
+  push_debug_draw(u32(1), gx - 1.2, 4.5, gz, gx + 1.2, 4.5, gz, beacon_col)
+  push_debug_draw(u32(1), gx, 4.5, gz - 1.2, gx, 4.5, gz + 1.2, beacon_col)
+}
+
+pub action reset_cove(seed: u32, dt: f32) effects pure {
+  let mut safe_dt: f32 = 0.016666668
+  if dt > 0.0 {
+    safe_dt = clamp(dt, 0.001, 0.1)
+  }
+
+  core_reset_slab(seed, safe_dt)
+  rl_reset_slab()
+  init_wave_preset(u32(0))
+  init_buoyancy_defaults()
+
+  BuoyancyOut.len = u32(0)
+  BuoyancyOut.heave[0] = 0.0
+  BuoyancyOut.pitch[0] = 0.0
+  BuoyancyOut.roll[0] = 0.0
+  BuoyancyOut.slam_impulse[0] = 0.0
+
+  FloatBodyOut.len = u32(0)
+  FloatBodyOut.x[0] = 0.0
+  FloatBodyOut.y[0] = 0.0
+  FloatBodyOut.z[0] = 0.0
+  FloatBodyOut.vx[0] = 0.0
+  FloatBodyOut.vy[0] = 0.0
+  FloatBodyOut.vz[0] = 0.0
+  FloatBodyOut.pitch[0] = 0.0
+  FloatBodyOut.roll[0] = 0.0
+
+  CoveState.len = u32(1)
+  CoveState.seed[0] = seed
+  CoveState.beacon_x[0] = 10.0
+  CoveState.beacon_z[0] = 6.0
+  CoveState.pier_top_ny[0] = 0.0
+  CoveState.contacts_last[0] = 0
+
+  Buoy.len = u32(1)
+  Buoy.x[0] = -8.0
+  Buoy.y[0] = 0.0
+  Buoy.z[0] = 0.0
+  Buoy.vx[0] = 0.0
+  Buoy.vy[0] = 0.0
+  Buoy.vz[0] = 0.0
+  Buoy.yaw[0] = 0.0
+  Buoy.pitch[0] = 0.0
+  Buoy.roll[0] = 0.0
+
+  // 4 colliders: dynamic buoy, high-altitude drone/marker, rotated OBB pier, underwater box
+  Colliders.len = u32(4)
+
+  // 0: Dynamic buoy
+  Colliders.pos_x[0] = -8.0
+  Colliders.pos_y[0] = 0.0
+  Colliders.pos_z[0] = 0.0
+  Colliders.half_x[0] = 1.2
+  Colliders.half_y[0] = 1.0
+  Colliders.half_z[0] = 1.2
+  Colliders.yaw[0] = 0.0
+  Colliders.radius[0] = 1.2
+  Colliders.layer[0] = u32(1)
+  Colliders.mask[0] = u32(3)
+  Colliders.prop_flags[0] = u32(1)
+  Colliders.owner_idx[0] = 0
+
+  // 1: High-altitude marker directly above buoy at y = 20 (verifies 3D Y-separation)
+  Colliders.pos_x[1] = -8.0
+  Colliders.pos_y[1] = 20.0
+  Colliders.pos_z[1] = 0.0
+  Colliders.half_x[1] = 1.2
+  Colliders.half_y[1] = 1.0
+  Colliders.half_z[1] = 1.2
+  Colliders.yaw[1] = 0.0
+  Colliders.radius[1] = 1.2
+  Colliders.layer[1] = u32(1)
+  Colliders.mask[1] = u32(3)
+  Colliders.prop_flags[1] = u32(1)
+  Colliders.owner_idx[1] = 1
+
+  // 2: Static rotated OBB pier wall at (0, 1, -6)
+  Colliders.pos_x[2] = 0.0
+  Colliders.pos_y[2] = 1.0
+  Colliders.pos_z[2] = -6.0
+  Colliders.half_x[2] = 12.0
+  Colliders.half_y[2] = 2.0
+  Colliders.half_z[2] = 1.5
+  Colliders.yaw[2] = 0.18
+  Colliders.radius[2] = 0.0
+  Colliders.layer[2] = u32(2)
+  Colliders.mask[2] = u32(1)
+  Colliders.prop_flags[2] = u32(1)
+  Colliders.owner_idx[2] = 100
+
+  // 3: Static underwater box at (0, -8, 0)
+  Colliders.pos_x[3] = 0.0
+  Colliders.pos_y[3] = -8.0
+  Colliders.pos_z[3] = 0.0
+  Colliders.half_x[3] = 4.0
+  Colliders.half_y[3] = 1.0
+  Colliders.half_z[3] = 4.0
+  Colliders.yaw[3] = 0.0
+  Colliders.radius[3] = 0.0
+  Colliders.layer[3] = u32(2)
+  Colliders.mask[3] = u32(1)
+  Colliders.prop_flags[3] = u32(1)
+  Colliders.owner_idx[3] = 101
+
+  // Perspective camera framing the sunny cove
+  Camera.mode[0] = u32(0)
+  Camera.pos_x[0] = 0.0
+  Camera.pos_y[0] = 14.0
+  Camera.pos_z[0] = -26.0
+  Camera.target_x[0] = 0.0
+  Camera.target_y[0] = 0.0
+  Camera.target_z[0] = 0.0
+  Camera.up_x[0] = 0.0
+  Camera.up_y[0] = 1.0
+  Camera.up_z[0] = 0.0
+  Camera.fov[0] = 0.8
+  Camera.near[0] = 0.25
+  Camera.far[0] = 500.0
+
+  // Downward raycast onto the pier top face (must hit ny = +1.0)
+  let _pier_hit = raycast_collider_hit(0.0, 8.0, -6.0, 0.0, -10.0, 0.0, 1.0, u32(2), -1)
+  CoveState.pier_top_ny[0] = RayHit.ny[0]
+
+  pack_cove_obs(0.0)
+  sync_cove_transforms()
+  core_snapshot_transforms()
+  emit_cove_debug_draws()
+}
+
+pub action set_buoy_input(thrust_x: f32, thrust_z: f32) effects pure {
+  Input.axis_x[0] = clamp(thrust_x, -1.0, 1.0)
+  Input.axis_y[0] = clamp(thrust_z, -1.0, 1.0)
+  if i32(Input.len) < 1 {
+    Input.len = u32(1)
+  }
+}
+
+pub action step_tick() effects pure {
+  core_snapshot_transforms()
+  core_clear_frame_events()
+
+  let dt = Clock.sim_dt[0]
+  let next_tick = wrapping_add(Clock.tick[0], u32(1))
+  Clock.tick[0] = next_tick
+  Clock.sim_time[0] = f32(next_tick) * dt
+  let sim_t = Clock.sim_time[0]
+
+  let thrust_x = clamp(Input.axis_x[0], -1.0, 1.0)
+  let thrust_z = clamp(Input.axis_y[0], -1.0, 1.0)
+  let thrust_accel: f32 = 12.0
+  let vx_in = Buoy.vx[0] + thrust_x * thrust_accel * dt
+  let vz_in = Buoy.vz[0] + thrust_z * thrust_accel * dt
+  let amp_scale = WaveParams.amp_scale[0]
+
+  step_floating_body(
+    Buoy.x[0],
+    Buoy.y[0],
+    Buoy.z[0],
+    vx_in,
+    Buoy.vy[0],
+    vz_in,
+    Buoy.pitch[0],
+    Buoy.roll[0],
+    dt,
+    sim_t,
+    amp_scale,
+    0.4,
+    0.2
+  )
+
+  Buoy.x[0] = FloatBodyOut.x[0]
+  Buoy.y[0] = FloatBodyOut.y[0]
+  Buoy.z[0] = FloatBodyOut.z[0]
+  Buoy.vx[0] = FloatBodyOut.vx[0]
+  Buoy.vy[0] = FloatBodyOut.vy[0]
+  Buoy.vz[0] = FloatBodyOut.vz[0]
+  Buoy.pitch[0] = FloatBodyOut.pitch[0]
+  Buoy.roll[0] = FloatBodyOut.roll[0]
+  if abs(Buoy.vx[0]) > 0.05 or abs(Buoy.vz[0]) > 0.05 {
+    Buoy.yaw[0] = atan2(Buoy.vx[0], Buoy.vz[0])
+  }
+
+  // Solid 3D collision phase and separation along contact normals
+  sync_buoy_collider()
+  CoveState.contacts_last[0] = resolve_solid_collisions()
+
+  let mut c_count = i32(Contacts.len)
+  if c_count > 512 {
+    c_count = 512
+  }
+  for c in 0..c_count {
+    if Contacts.a_idx[c] == 0 {
+      let nx = Contacts.nx[c]
+      let ny = Contacts.ny[c]
+      let nz = Contacts.nz[c]
+      let pen = Contacts.penetration[c]
+      Buoy.x[0] = Buoy.x[0] + nx * pen
+      Buoy.y[0] = Buoy.y[0] + ny * pen
+      Buoy.z[0] = Buoy.z[0] + nz * pen
+      let vn = Buoy.vx[0] * nx + Buoy.vy[0] * ny + Buoy.vz[0] * nz
+      if vn < 0.0 {
+        Buoy.vx[0] = Buoy.vx[0] - nx * vn * 1.15
+        Buoy.vy[0] = Buoy.vy[0] - ny * vn * 1.15
+        Buoy.vz[0] = Buoy.vz[0] - nz * vn * 1.15
+      }
+    }
+  }
+  sync_buoy_collider()
+
+  // Emit rising underwater bubbles below y = -4.0 (y = -12.0, vy = +2.5)
+  let r1 = core_rand_f32() - 0.5
+  let r2 = core_rand_f32() - 0.5
+  push_vfx(
+    u32(1),
+    Buoy.x[0] + r1 * 1.4,
+    -12.0,
+    Buoy.z[0] + r2 * 1.4,
+    r1 * 0.2,
+    2.5,
+    r2 * 0.2,
+    0.28,
+    u32(4294959240)
+  )
+
+  // Pack normalized RL observations and update episode telemetry
+  pack_cove_obs(sim_t)
+
+  let dx_b = CoveState.beacon_x[0] - Buoy.x[0]
+  let dz_b = CoveState.beacon_z[0] - Buoy.z[0]
+  let dist_b = sqrt(dx_b * dx_b + dz_b * dz_b)
+  let prog = clamp(1.0 - dist_b / 18.973666, 0.0, 1.0)
+  let step_rew = clamp(0.01 * prog - 0.002 * f32(CoveState.contacts_last[0]), -1.0, 1.0)
+  Episode.step[0] = next_tick
+  Episode.reward[0] = step_rew
+  Episode.score[0] = Episode.score[0] + step_rew
+  Episode.progress[0] = prog
+  if dist_b < 2.2 {
+    Episode.done[0] = u32(1)
+    Episode.outcome[0] = u32(1)
+  }
+
+  sync_cove_transforms()
+  emit_cove_debug_draws()
+}

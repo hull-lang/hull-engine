@@ -1,0 +1,433 @@
+// Domain-neutral procedural atmosphere and sky dome shader compiled from `.hull` -> `render.wgsl`.
+// Supports clear_day, overcast, storm, night, and space presets via `SkyUniforms` with zero
+// texture taps and clean `@shared fn` helpers for downstream shaders.
+
+uniform hull SkyUniforms[1] {
+  cam_pos: Vec4
+  // rgb: cloud base color, w: cloud_cover (0..1)
+  cloud_col: Vec4
+  // x: time, y: rain_strength (0..1.5), z: flash (0..1), w: is_srgb (0/1)
+  env0: Vec4
+  // x: wind_angle, y: cam_height_override (<= 0 uses cam_pos.y), z: exposure, w: star_intensity (0..1)
+  env1: Vec4
+  // x: fog_start, y: fog_end, z: fog_density, w: cloud_thickness (0..1)
+  fog0: Vec4
+  // rgb: horizon tint, w: sun_size glow factor
+  horizon_col: Vec4
+  inv_view_proj: Mat4
+  // xyz: unit sun dir, w: sun_intensity
+  sun_dir: Vec4
+  // rgb: sun scatter/glint color, w: cloud_speed
+  sun_tint: Vec4
+  // rgb: sky zenith color, w: haze_strength
+  zenith_col: Vec4
+}
+
+@varying
+struct SkyVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) ray_dir: Vec3
+}
+
+// ACES filmic tonemap curve parameterized by exposure.
+@shared
+fn atmos_aces(x: Vec3, exposure: f32) -> Vec3 {
+  let r = max(x, Vec3(0.0)) * exposure
+  let num = r * (r * 2.51 + Vec3(0.03))
+  let den = r * (r * 2.43 + Vec3(0.59)) + Vec3(0.14)
+  return clamp(num / den, Vec3(0.0), Vec3(1.0))
+}
+
+// ACES filmic tonemap + display encode with 1-LSB gradient dither when non-sRGB.
+@shared
+fn tonemap_output(radiance: Vec3, exposure: f32, is_srgb: f32, frag: Vec2) -> Vec4 {
+  let film = atmos_aces(radiance, exposure)
+  if is_srgb > 0.5 {
+    return Vec4(film, 1.0)
+  }
+  let dither = fract(52.9829189 * fract(dot(floor(frag), Vec2(0.06711056, 0.00583715)))) - 0.5
+  let gamma = pow(film, Vec3(1.0 / 2.2)) + Vec3(dither / 255.0)
+  return Vec4(gamma, 1.0)
+}
+
+// Parameterized exponential-squared atmospheric extinction (0 when fog_density <= 0).
+@shared
+fn atmos_fog(dist: f32, fog_start: f32, fog_end: f32, fog_density: f32) -> f32 {
+  if fog_density <= 0.0001 {
+    return 0.0
+  }
+  let span = max(fog_end - fog_start, 1.0)
+  let depth = max(dist - fog_start, 0.0) / (span * 0.74) * fog_density
+  let exp_fog = 1.0 - exp(-depth * depth)
+  let edge = smoothstep(fog_start + span * 0.69, fog_end, dist) * clamp(fog_density, 0.0, 1.0)
+  return clamp(mix(exp_fog, 1.0, edge), 0.0, 1.0)
+}
+
+// Rain curtain envelope around the horizon, 0..1, continuous over unit bearing.
+@shared
+fn rain_bank(bearing: Vec2, t: f32) -> f32 {
+  let w = sin(dot(bearing, Vec2(4.3, 2.9)) - 1.25 + t * 0.011) + 0.6 * sin(dot(bearing, Vec2(-6.1, 7.7)) + 3.9 - t * 0.017)
+  return smoothstep(-0.25, 1.15, w)
+}
+
+// Moving cloud-deck shadow modulation field.
+@shared
+fn sun_break(p: Vec2, t: f32) -> f32 {
+  let w = sin(dot(p, Vec2(0.021, 0.013)) + t * 0.050) + 0.7 * sin(dot(p, Vec2(-0.011, 0.027)) - t * 0.037 + 1.7)
+  return 0.42 + 0.58 * smoothstep(-0.75, 0.55, w)
+}
+
+// Parameterized horizon haze with optional animated rain-bank darkening.
+// Invariant: when rain_strength <= 0.001, zero rain-bank darkening applies.
+@shared
+fn atmos_horizon(
+  dir: Vec3,
+  sun: Vec3,
+  zenith_col: Vec3,
+  horizon_col: Vec3,
+  sun_tint: Vec3,
+  rain_strength: f32,
+  flash: f32,
+  t: f32
+) -> Vec3 {
+  let bearing = dir.xz / max(length(dir.xz), 0.0001)
+  let sun_xz = sun.xz / max(length(sun.xz), 0.0001)
+  let facing = clamp(dot(bearing, sun_xz), 0.0, 1.0)
+  let f14 = pow(facing, 14.0)
+  let f60 = pow(facing, 60.0)
+  let rain_clamped = clamp(rain_strength, 0.0, 1.5)
+  let base_hz = mix(horizon_col, zenith_col, 0.06 * clamp(dir.y, 0.0, 1.0)) * (1.0 - 0.16 * rain_clamped)
+  let sun_warm = sun_tint * (0.24 * f14 + 0.44 * f60) + Vec3(0.12, 0.18, 0.32) * flash
+  let mist = base_hz + sun_warm
+  let mut rain_atten: f32 = 1.0
+  if rain_strength > 0.001 {
+    rain_atten = 1.0 - 0.52 * min(rain_clamped, 1.0) * rain_bank(bearing, t) * (1.0 - f14)
+  }
+  return mist * rain_atten * (0.72 + 0.28 * smoothstep(-0.050, 0.0, dir.y))
+}
+
+// Parameterized sky reflection helper for water and metallic surfaces.
+@shared
+fn atmos_reflection(
+  r: Vec3,
+  sun: Vec3,
+  zenith_col: Vec3,
+  horizon_col: Vec3,
+  sun_tint: Vec3,
+  cloud_col: Vec3,
+  rain_strength: f32,
+  flash: f32,
+  t: f32
+) -> Vec3 {
+  let up = max(r.y, 0.0)
+  let glow = pow(clamp(dot(r, sun), 0.0, 1.0), 26.0)
+  let hz = atmos_horizon(r, sun, zenith_col, horizon_col, sun_tint, rain_strength, flash, t)
+  let deck = mix(cloud_col, zenith_col, smoothstep(0.08, 0.62, up)) + Vec3(0.20, 0.30, 0.46) * flash
+  let sky = mix(hz, deck, smoothstep(0.0, 0.24, up)) + sun_tint * (0.58 * glow)
+  let nadir = zenith_col * 0.10 + horizon_col * 0.08
+  return mix(nadir, sky, smoothstep(-0.22, 0.005, r.y))
+}
+
+// Integer cell hash stable across zero and negative world coordinates.
+@shared
+fn sky_mix_u32(h0: u32) -> f32 {
+  let h1 = wrapping_mul(h0 ^ (h0 >> u32(16)), u32(0x7feb352d))
+  let h2 = wrapping_mul(h1 ^ (h1 >> u32(15)), u32(0x846ca68b))
+  return f32(h2 >> u32(8)) * (1.0 / 16777216.0)
+}
+
+@shared
+fn sky_cell_values(cell: Vec2) -> Vec4 {
+  let ix = u32(i32(cell.x))
+  let iy = u32(i32(cell.y))
+  let row = u32(0x9e3779b9)
+  let col = u32(0x85ebca6b)
+  let base = wrapping_add(wrapping_mul(ix, col), wrapping_mul(iy, row))
+  return Vec4(
+    sky_mix_u32(base),
+    sky_mix_u32(wrapping_add(base, col)),
+    sky_mix_u32(wrapping_add(base, row)),
+    sky_mix_u32(wrapping_add(wrapping_add(base, row), col))
+  )
+}
+
+@shared
+fn sky_weather_noise(p: Vec2) -> f32 {
+  let c = sky_cell_values(floor(p))
+  let f = fract(p)
+  let u = f * f * (Vec2(3.0) - f * 2.0)
+  let rows = mix(c.xz, c.yw, u.x)
+  return mix(rows.x, rows.y, u.y)
+}
+
+// Off-axis octave transform breaking grid alignment in cloud layers.
+@shared
+fn sky_octave(p: Vec2) -> Vec2 {
+  return Vec2(1.66 * p.x - 1.23 * p.y, 1.23 * p.x + 1.66 * p.y) + Vec2(7.2, -3.4)
+}
+
+@shared
+fn sky_cloud_mass(p: Vec2) -> f32 {
+  let q = sky_octave(p)
+  return 0.56 * sky_weather_noise(p) + 0.29 * sky_weather_noise(q) + 0.15 * sky_weather_noise(sky_octave(q))
+}
+
+// |2n - 1| produces cauliflower billows with crisp creases instead of smooth smears.
+@shared
+fn sky_billows(p: Vec2) -> f32 {
+  let q = sky_octave(p)
+  let n0 = abs(sky_weather_noise(p) * 2.0 - 1.0)
+  let n1 = abs(sky_weather_noise(q) * 2.0 - 1.0)
+  let n2 = abs(sky_weather_noise(sky_octave(q)) * 2.0 - 1.0)
+  return (0.56 * n0 + 0.29 * n1 + 0.15 * n2) * 1.25
+}
+
+// Crisp procedural cube-projected starfield layer with zero pole distortion.
+@shared
+fn sky_star_layer(ray: Vec3, scale: f32, threshold: f32) -> Vec3 {
+  let a = abs(ray)
+  let mut uv = ray.xz / max(a.y, 0.001)
+  let mut face: f32 = select(0.0, 1.0, ray.y < 0.0)
+  if a.x >= a.y and a.x >= a.z {
+    uv = ray.yz / max(a.x, 0.001)
+    face = select(2.0, 3.0, ray.x < 0.0)
+  } else if a.z >= a.x and a.z >= a.y {
+    uv = ray.xy / max(a.z, 0.001)
+    face = select(4.0, 5.0, ray.z < 0.0)
+  }
+  let p = uv * scale + Vec2(face * 37.3, face * 19.7)
+  let cell = floor(p)
+  let f = fract(p)
+  let h = sky_cell_values(cell)
+  if h.x < threshold {
+    return Vec3(0.0)
+  }
+  let center = Vec2(0.22 + 0.56 * h.y, 0.22 + 0.56 * h.z)
+  let d = length(f - center)
+  let radius = 0.055 + 0.075 * h.w
+  let core = smoothstep(radius, 0.0, d)
+  let mag = (h.x - threshold) / max(1.0 - threshold, 0.001)
+  let tint = mix(Vec3(0.76, 0.86, 1.0), Vec3(1.0, 0.90, 0.74), h.w)
+  return tint * (core * core * (0.28 + 1.55 * mag * mag))
+}
+
+// Full parameterized sky dome radiance supporting clear day, overcast, storm, night, and space.
+@shared
+fn atmos_sky_radiance(
+  dir: Vec3,
+  sun_dir: Vec3,
+  zenith_col: Vec3,
+  horizon_col: Vec3,
+  sun_tint: Vec3,
+  cloud_col: Vec3,
+  t: f32,
+  rain_raw: f32,
+  flash: f32,
+  wind_angle: f32,
+  cam_y: f32,
+  pixel_angle: f32,
+  cloud_cover: f32,
+  cloud_thickness: f32,
+  cloud_speed: f32,
+  haze_strength: f32,
+  sun_intensity: f32,
+  sun_size: f32,
+  star_intensity: f32
+) -> Vec3 {
+  let ray = normalize(dir)
+  let sun = normalize(sun_dir)
+  let rain = clamp(rain_raw, 0.0, 1.5)
+  let has_rain = rain > 0.001
+  let h = ray.y + cam_y / 400.0
+  let horizon = atmos_horizon(ray, sun, zenith_col, horizon_col, sun_tint, rain, flash, t)
+  let has_atmo = haze_strength > 0.01
+
+  // Below-horizon early exit for atmospheric presets; space renders full 360-degree sphere.
+  if h <= 0.0 and has_atmo {
+    return horizon
+  }
+
+  let bearing = ray.xz / max(length(ray.xz), 0.0001)
+  let sun_az = sun.xz / max(length(sun.xz), 0.0001)
+  let alignment = clamp(dot(bearing, sun_az), 0.0, 1.0)
+  let facing = clamp(dot(ray, sun), 0.0, 1.0)
+  let size_scale = max(sun_size, 0.15)
+  let aureole = pow(facing, max(16.0, 110.0 / size_scale))
+  let corona = pow(facing, max(64.0, 720.0 / size_scale))
+  let disc_inner = 1.0 - 0.00014 * size_scale
+  let disc_outer = 1.0 - 0.00003 * size_scale
+  let sun_disc = smoothstep(disc_inner, disc_outer, facing)
+  let sun_bright = mix(sun_tint, Vec3(1.0, 0.98, 0.94), 0.55)
+
+  // 1. Base clear atmospheric Rayleigh/Mie gradient from horizon_col to zenith_col.
+  let elev = clamp(h, 0.0, 1.0)
+  let grad_t = pow(elev, mix(0.62, 0.42, clamp(haze_strength, 0.0, 1.0)))
+  let mut col = mix(horizon_col, zenith_col, grad_t)
+  if not has_atmo {
+    col = zenith_col
+  }
+  // Solar scatter + aureole + crisp solar disc.
+  let scatter_mie = pow(facing, 10.0) * 0.24 * haze_strength + pow(facing, 28.0) * 0.22
+  col = col
+    + sun_tint * (scatter_mie * sun_intensity)
+    + sun_bright * ((aureole * 0.55 + corona * 1.15 + sun_disc * 5.2) * sun_intensity)
+
+  // 2. Procedural stars when star_intensity > 0 (occluded later by any cloud cover).
+  let mut stars = Vec3(0.0)
+  if star_intensity > 0.001 {
+    let star_elev = select(1.0, smoothstep(0.02, 0.22, ray.y), has_atmo)
+    let star_glare = 1.0 - smoothstep(0.92, 0.995, facing) * clamp(sun_intensity, 0.0, 1.0)
+    if star_elev > 0.001 {
+      let s0 = sky_star_layer(ray, 52.0, 0.952)
+      let s1 = sky_star_layer(ray, 118.0, 0.962) * 0.48
+      stars = (s0 + s1) * (star_intensity * star_elev * star_glare)
+      col = col + stars
+    }
+  }
+
+  // 3. Procedural cloud deck (completely skipped when cloud_cover <= 0.01 or below horizon).
+  let mut cover: f32 = 0.0
+  let mut thickness: f32 = 0.0
+  let mut relief: f32 = 0.5
+  let mut skirt: f32 = 0.0
+  let mut large: f32 = 0.5
+  let mut bank: f32 = 0.0
+  if has_rain {
+    bank = rain_bank(bearing, t) * (1.0 - pow(alignment, 14.0))
+  }
+
+  if cloud_cover > 0.01 and h > 0.0 {
+    let wind = Vec2(sin(wind_angle), cos(wind_angle))
+    let drift = wind * (t * cloud_speed)
+    let slit = pow(alignment, 15.0) * (1.0 - smoothstep(0.060, 0.230, h)) * clamp(sun_intensity, 0.0, 1.5)
+    let lift = h + 0.29
+    let uv = ray.xz * (1.90 / lift) - drift * 0.030
+    let fold = Vec2(sky_weather_noise(uv * 0.81), sky_weather_noise(uv * 0.79 + Vec2(19.6))) - Vec2(0.5)
+    let p = uv + fold * 0.24 + Vec2(4.25, 13.7)
+    large = sky_cloud_mass(p)
+    let keep = 1.0 - smoothstep(0.030, 0.100, pixel_angle * 1.90 / (lift * lift))
+    let mut lobes: f32 = 0.5
+    if keep > 0.0 {
+      lobes = mix(0.5, sky_billows(sky_octave(p) * 1.35 - drift * 0.012), keep)
+    }
+
+    // Coverage bias maps cloud_cover 0..1 smoothly from wisps to full overcast deck.
+    let cov_bias = mix(-0.42, 0.26, clamp(cloud_cover, 0.0, 1.0))
+    let density = large * 0.74
+      + lobes * 0.26
+      + cov_bias
+      + 0.085 * smoothstep(0.012, 0.23, h) * clamp(cloud_cover, 0.0, 1.0)
+      + 0.055 * bank
+      - 0.160 * slit * min(rain, 1.0)
+      - 0.085 * aureole * min(rain, 1.0)
+    cover = smoothstep(0.375, 0.495, density) * smoothstep(0.01, 0.08, cloud_cover)
+    thickness = smoothstep(0.430, 0.740, density) * clamp(cloud_thickness, 0.0, 1.0)
+
+    let toward_sun = sun.xz - ray.xz * (sun.y / lift)
+    relief = clamp(0.34 + 3.1 * (large - sky_cloud_mass(p + toward_sun * 0.36)) + 0.75 * (lobes - 0.42), 0.0, 1.0)
+    let lining = (1.0 - smoothstep(0.390, 0.540, density)) * (0.06 + 1.05 * relief * relief)
+
+    let dark_base = cloud_col * mix(0.42, 0.18, clamp(cloud_thickness, 0.0, 1.0))
+    let lit_base = cloud_col * (0.52 + 0.95 * relief)
+    let mut shelf = mix(lit_base, dark_base, thickness) + cloud_col * (0.28 * lining)
+    let sun_edge = (sun_tint * (0.85 * pow(facing, 9.0) + 0.65 * slit) + sun_bright * (1.45 * aureole)) * sun_intensity
+    shelf = shelf + sun_edge * (lining + 0.24 * relief * relief * (1.0 - 0.72 * thickness))
+    col = mix(col, shelf, cover)
+
+    // Low torn scud active only under thick stormy/rainy decks.
+    if h < 0.34 and rain > 0.001 {
+      let sp = ray.xz * (1.70 / (h + 0.19)) - drift * 0.075 + fold * 0.30 + Vec2(31.0)
+      let puff = sky_weather_noise(sp)
+      let scud = sky_cloud_mass(sp) * 0.66 + sky_billows(sky_octave(sp) * 1.7) * 0.36 * keep + 0.18 * (1.0 - keep)
+      let ragged = scud + rain * 0.046 - 0.11 * slit
+      skirt = smoothstep(0.500, 0.700, ragged) * (1.0 - smoothstep(0.09, 0.34, h)) * min(rain, 1.0)
+      let lit_side = clamp((puff - sky_weather_noise(sp + toward_sun * 0.30)) * 2.6, 0.0, 1.0)
+      let scud_col = dark_base * (1.5 - 0.6 * scud) + sun_tint * (0.34 * lit_side * pow(facing, 9.0) * sun_intensity)
+      col = mix(col, scud_col, skirt * 0.88)
+    }
+  }
+
+  // Horizon haze dissolve so cloud bases meet the horizon seamlessly.
+  if has_atmo {
+    let hz_blend = smoothstep(0.0, (0.018 + 0.048 * large) * clamp(haze_strength, 0.15, 1.5), h)
+    col = mix(horizon, col, hz_blend)
+  }
+
+  // 4. Diagonal rain curtains (strictly disabled when rain_strength <= 0.001).
+  if has_rain and h > 0.0 {
+    let fall = bank * (1.0 - smoothstep(0.10, 0.30, h)) * smoothstep(0.0, 0.010, h) * min(rain, 1.0)
+    if fall > 0.004 {
+      let lean = bearing + Vec2(-bearing.y, bearing.x) * (h * 0.55)
+      let strands = sky_weather_noise(lean * 74.0 + Vec2(0.0, t * 0.05)) * 0.55 + sky_weather_noise(lean * 23.0) * 0.45
+      let rain_col = horizon * mix(0.30, 1.22, strands) + Vec3(0.004, 0.006, 0.010)
+      col = mix(col, rain_col, fall * (0.62 + 0.36 * strands))
+    }
+  }
+
+  // 5. Crepuscular rays radiating through cloud gaps when clouds and sun are present.
+  if cloud_cover > 0.15 and sun_intensity > 0.05 and h > 0.0 {
+    let down = dot(ray.xz, sun_az) * sun.y - h * length(sun.xz)
+    let reach = pow(facing, 7.0)
+      * smoothstep(0.018, 0.12, down)
+      * smoothstep(0.0, 0.05, h)
+      * (1.0 - 0.70 * skirt)
+      * (1.0 - 0.72 * thickness * cover)
+      * clamp(cloud_cover, 0.0, 1.0)
+    if reach > 0.004 {
+      let fan = atan2(dot(ray.xz, Vec2(-sun_az.y, sun_az.x)), max(down, 0.008))
+      let shaft_uv = Vec2(fan * 9.1 - t * 0.027, 2.13 + t * 0.018 + down * 0.56)
+      let beams = sky_weather_noise(shaft_uv) * 0.66 + sky_weather_noise(shaft_uv * 3.9) * 0.34
+      col = col + mix(sun_tint, sun_bright, 0.30) * (smoothstep(0.40, 0.82, beams) * reach * 0.38 * sun_intensity)
+    }
+  }
+
+  // 6. Internal sheet lightning illuminating cloud billows from within.
+  if flash > 0.001 and h > 0.0 {
+    let bolt_dir = normalize(Vec3(sun.z + 0.32 * sun.x, 0.32, -sun.x + 0.32 * sun.z))
+    let strike = pow(clamp(dot(ray, bolt_dir), 0.0, 1.0), 27.0)
+    let sheet = (0.10 + 0.62 * strike + 2.4 * strike * strike * strike) * (0.30 + 0.95 * relief) * (1.0 - 0.74 * skirt)
+    col = col + Vec3(0.56, 0.72, 1.0) * (flash * sheet * smoothstep(0.03, 0.20, h))
+  }
+
+  return col
+}
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32, u: SkyUniforms) -> SkyVsOut {
+  let x = f32(i32(vi & 1u) * 4 - 1)
+  let y = f32(i32(vi >> 1u) * 4 - 1)
+  let clip_pos = Vec4(x, y, 1.0, 1.0)
+  let far_world = u.inv_view_proj * clip_pos
+  let inv_w = 1.0 / select(far_world.w, 1.0, abs(far_world.w) < 0.000001)
+  let ray_dir = far_world.xyz * inv_w - u.cam_pos.xyz
+  return SkyVsOut(clip_pos, ray_dir)
+}
+
+@fragment
+fn fs_sky(fin: SkyVsOut, u: SkyUniforms) -> Vec4 {
+  let ray = normalize(fin.ray_dir)
+  let pixel_angle = max(length(dpdx(ray)), length(dpdy(ray)))
+  let cam_y = select(u.cam_pos.y, u.env1.y, u.env1.y > 0.0)
+  let col = atmos_sky_radiance(
+    ray,
+    u.sun_dir.xyz,
+    u.zenith_col.rgb,
+    u.horizon_col.rgb,
+    u.sun_tint.rgb,
+    u.cloud_col.rgb,
+    u.env0.x,
+    u.env0.y,
+    u.env0.z,
+    u.env1.x,
+    cam_y,
+    pixel_angle,
+    u.cloud_col.w,
+    u.fog0.w,
+    u.sun_tint.w,
+    u.zenith_col.w,
+    u.sun_dir.w,
+    u.horizon_col.w,
+    u.env1.w
+  )
+  return tonemap_output(col, u.env1.z, u.env0.w, fin.clip_pos.xy)
+}

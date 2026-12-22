@@ -1,0 +1,314 @@
+// Domain-neutral canonical SoA slab schema for hull-engine.
+// Zero game-specific entity names. Shared across all games and WGSL hosts.
+
+hull Clock[1] {
+  tick: u32
+  sim_dt: f32
+  real_dt: f32
+  sim_time: f32
+  rng_state: u32
+}
+
+// Canonical per-actor action space (up to 32 active slots; 2D/isometric/FPS/TPS/flight).
+hull Input[32] {
+  axis_x: [32]f32
+  axis_y: [32]f32
+  look_x: [32]f32
+  look_y: [32]f32
+  aim_yaw: [32]f32
+  aim_pitch: [32]f32
+  trigger_l: [32]f32
+  trigger_r: [32]f32
+  buttons: [32]u32
+}
+
+// Universal camera state:
+// mode: 0=perspective, 1=ortho2d, 2=isometric, 3=first_person, 4=third_person
+hull Camera[1] {
+  mode: u32
+  pos_x: f32
+  pos_y: f32
+  pos_z: f32
+  target_x: f32
+  target_y: f32
+  target_z: f32
+  up_x: f32
+  up_y: f32
+  up_z: f32
+  yaw: f32
+  pitch: f32
+  roll: f32
+  fov: f32
+  ortho_height: f32
+  zoom: f32
+  near: f32
+  far: f32
+  shake: f32
+  shake_decay: f32
+}
+
+// Interpolatable spatial transforms (`curr` and `prev` for render alpha blending).
+hull Transforms[2048] {
+  pos_x: [2048]f32
+  pos_y: [2048]f32
+  pos_z: [2048]f32
+  yaw: [2048]f32
+  pitch: [2048]f32
+  roll: [2048]f32
+  scale: [2048]f32
+  prev_pos_x: [2048]f32
+  prev_pos_y: [2048]f32
+  prev_pos_z: [2048]f32
+  prev_yaw: [2048]f32
+  prev_pitch: [2048]f32
+  prev_roll: [2048]f32
+  flags: [2048]u32
+}
+
+// Oriented box + bounding sphere colliders.
+// prop_flags: bit 0 = SOLID (checked by core/physics.hull); bits 1..31 are game-defined.
+hull Colliders[2048] {
+  pos_x: [2048]f32
+  pos_y: [2048]f32
+  pos_z: [2048]f32
+  half_x: [2048]f32
+  half_y: [2048]f32
+  half_z: [2048]f32
+  yaw: [2048]f32
+  radius: [2048]f32
+  layer: [2048]u32
+  mask: [2048]u32
+  prop_flags: [2048]u32
+  owner_idx: [2048]i32
+}
+
+hull Contacts[512, ring] {
+  a_idx: [512]i32
+  b_idx: [512]i32
+  px: [512]f32
+  py: [512]f32
+  pz: [512]f32
+  nx: [512]f32
+  ny: [512]f32
+  nz: [512]f32
+  penetration: [512]f32
+  kind: [512]u32
+}
+
+@ephemeral hull SoundEvents[64, ring] {
+  sfx_id: [64]u32
+  x: [64]f32
+  y: [64]f32
+  z: [64]f32
+  gain: [64]f32
+  pitch: [64]f32
+}
+
+@ephemeral hull VfxSpawns[1024, ring] {
+  vfx_id: [1024]u32
+  x: [1024]f32
+  y: [1024]f32
+  z: [1024]f32
+  vx: [1024]f32
+  vy: [1024]f32
+  vz: [1024]f32
+  scale: [1024]f32
+  color_u32: [1024]u32
+}
+
+@ephemeral hull DebugDraws[512, ring] {
+  kind: [512]u32
+  ax: [512]f32
+  ay: [512]f32
+  az: [512]f32
+  bx: [512]f32
+  by: [512]f32
+  bz: [512]f32
+  color_u32: [512]u32
+}
+
+// Single-row scratch output for zero-alloc multi-value spatial queries.
+@ephemeral hull RayHit[1] {
+  hit: u32
+  t: f32
+  px: f32
+  py: f32
+  pz: f32
+  nx: f32
+  ny: f32
+  nz: f32
+  collider_idx: i32
+  owner_idx: i32
+}
+
+fn core_next_u32() -> u32 {
+  let next = hash_u32(wrapping_add(Clock.rng_state[0], u32(1)))
+  Clock.rng_state[0] = next
+  return next
+}
+
+fn core_rand_f32() -> f32 {
+  let s = core_next_u32()
+  return rand_f32(s)
+}
+
+fn core_snapshot_transforms() {
+  let mut n = i32(Transforms.len)
+  if n > 2048 {
+    n = 2048
+  }
+  for i in 0..n {
+    Transforms.prev_pos_x[i] = Transforms.pos_x[i]
+    Transforms.prev_pos_y[i] = Transforms.pos_y[i]
+    Transforms.prev_pos_z[i] = Transforms.pos_z[i]
+    Transforms.prev_yaw[i] = Transforms.yaw[i]
+    Transforms.prev_pitch[i] = Transforms.pitch[i]
+    Transforms.prev_roll[i] = Transforms.roll[i]
+  }
+}
+
+fn core_clear_frame_events() {
+  Contacts.len = u32(0)
+  SoundEvents.len = u32(0)
+  VfxSpawns.len = u32(0)
+  DebugDraws.len = u32(0)
+}
+
+fn core_reset_slab(seed: u32, dt: f32) {
+  Clock.len = u32(1)
+  Clock.tick[0] = u32(0)
+  Clock.sim_dt[0] = dt
+  Clock.real_dt[0] = dt
+  Clock.sim_time[0] = 0.0
+  Clock.rng_state[0] = hash_u32(wrapping_add(seed, u32(2654435761)))
+
+  Input.len = u32(0)
+  for i in 0..32 {
+    Input.axis_x[i] = 0.0
+    Input.axis_y[i] = 0.0
+    Input.look_x[i] = 0.0
+    Input.look_y[i] = 0.0
+    Input.aim_yaw[i] = 0.0
+    Input.aim_pitch[i] = 0.0
+    Input.trigger_l[i] = 0.0
+    Input.trigger_r[i] = 0.0
+    Input.buttons[i] = u32(0)
+  }
+
+  Camera.len = u32(1)
+  Camera.mode[0] = u32(0)
+  Camera.pos_x[0] = 0.0
+  Camera.pos_y[0] = 28.0
+  Camera.pos_z[0] = -42.0
+  Camera.target_x[0] = 0.0
+  Camera.target_y[0] = 2.0
+  Camera.target_z[0] = 0.0
+  Camera.up_x[0] = 0.0
+  Camera.up_y[0] = 1.0
+  Camera.up_z[0] = 0.0
+  Camera.yaw[0] = 0.0
+  Camera.pitch[0] = 0.0
+  Camera.roll[0] = 0.0
+  Camera.fov[0] = 0.85
+  Camera.ortho_height[0] = 20.0
+  Camera.zoom[0] = 1.0
+  Camera.near[0] = 0.25
+  Camera.far[0] = 500.0
+  Camera.shake[0] = 0.0
+  Camera.shake_decay[0] = 6.0
+
+  for i in 0..2048 {
+    Transforms.pos_x[i] = 0.0
+    Transforms.pos_y[i] = 0.0
+    Transforms.pos_z[i] = 0.0
+    Transforms.yaw[i] = 0.0
+    Transforms.pitch[i] = 0.0
+    Transforms.roll[i] = 0.0
+    Transforms.scale[i] = 1.0
+    Transforms.prev_pos_x[i] = 0.0
+    Transforms.prev_pos_y[i] = 0.0
+    Transforms.prev_pos_z[i] = 0.0
+    Transforms.prev_yaw[i] = 0.0
+    Transforms.prev_pitch[i] = 0.0
+    Transforms.prev_roll[i] = 0.0
+    Transforms.flags[i] = u32(0)
+  }
+  Transforms.len = u32(0)
+
+  for i in 0..2048 {
+    Colliders.pos_x[i] = 0.0
+    Colliders.pos_y[i] = 0.0
+    Colliders.pos_z[i] = 0.0
+    Colliders.half_x[i] = 0.0
+    Colliders.half_y[i] = 0.0
+    Colliders.half_z[i] = 0.0
+    Colliders.yaw[i] = 0.0
+    Colliders.radius[i] = 0.0
+    Colliders.layer[i] = u32(0)
+    Colliders.mask[i] = u32(0)
+    Colliders.prop_flags[i] = u32(0)
+    Colliders.owner_idx[i] = -1
+  }
+  Colliders.len = u32(0)
+
+  for i in 0..512 {
+    Contacts.a_idx[i] = -1
+    Contacts.b_idx[i] = -1
+    Contacts.px[i] = 0.0
+    Contacts.py[i] = 0.0
+    Contacts.pz[i] = 0.0
+    Contacts.nx[i] = 0.0
+    Contacts.ny[i] = 0.0
+    Contacts.nz[i] = 0.0
+    Contacts.penetration[i] = 0.0
+    Contacts.kind[i] = u32(0)
+  }
+  Contacts.len = u32(0)
+
+  for i in 0..64 {
+    SoundEvents.sfx_id[i] = u32(0)
+    SoundEvents.x[i] = 0.0
+    SoundEvents.y[i] = 0.0
+    SoundEvents.z[i] = 0.0
+    SoundEvents.gain[i] = 0.0
+    SoundEvents.pitch[i] = 0.0
+  }
+  SoundEvents.len = u32(0)
+
+  for i in 0..1024 {
+    VfxSpawns.vfx_id[i] = u32(0)
+    VfxSpawns.x[i] = 0.0
+    VfxSpawns.y[i] = 0.0
+    VfxSpawns.z[i] = 0.0
+    VfxSpawns.vx[i] = 0.0
+    VfxSpawns.vy[i] = 0.0
+    VfxSpawns.vz[i] = 0.0
+    VfxSpawns.scale[i] = 0.0
+    VfxSpawns.color_u32[i] = u32(0)
+  }
+  VfxSpawns.len = u32(0)
+
+  for i in 0..512 {
+    DebugDraws.kind[i] = u32(0)
+    DebugDraws.ax[i] = 0.0
+    DebugDraws.ay[i] = 0.0
+    DebugDraws.az[i] = 0.0
+    DebugDraws.bx[i] = 0.0
+    DebugDraws.by[i] = 0.0
+    DebugDraws.bz[i] = 0.0
+    DebugDraws.color_u32[i] = u32(0)
+  }
+  DebugDraws.len = u32(0)
+
+  RayHit.len = u32(1)
+  RayHit.hit[0] = u32(0)
+  RayHit.t[0] = 0.0
+  RayHit.px[0] = 0.0
+  RayHit.py[0] = 0.0
+  RayHit.pz[0] = 0.0
+  RayHit.nx[0] = 0.0
+  RayHit.ny[0] = 0.0
+  RayHit.nz[0] = 0.0
+  RayHit.collider_idx[0] = -1
+  RayHit.owner_idx[0] = -1
+}

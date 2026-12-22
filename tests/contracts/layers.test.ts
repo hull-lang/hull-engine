@@ -1,0 +1,196 @@
+// Architectural layer boundary, provenance, zero-WGSL, and zero-UI-framework contract tests.
+
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const ROOT = resolve(import.meta.dir, "../..");
+const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../hull/zig-out/bin/hull");
+const TSC_BIN = resolve(ROOT, "node_modules/.bin/tsc");
+function makeHullEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) out[k] = v;
+  }
+  out["HULL_BIN"] = HULL_BIN;
+  out["HULL_NO_DOWNLOAD"] = "1";
+  return out;
+}
+const HULL_ENV = makeHullEnv();
+
+function sha256File(absPath: string): string {
+  return createHash("sha256").update(readFileSync(absPath)).digest("hex");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function runCmd(cmd: string[]): { exitCode: number; stdout: string; stderr: string } {
+  const proc = Bun.spawnSync(cmd, {
+    cwd: ROOT,
+    env: HULL_ENV,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    exitCode: proc.exitCode ?? -1,
+    stdout: proc.stdout.toString(),
+    stderr: proc.stderr.toString(),
+  };
+}
+
+function withTempFile<T>(relPath: string, content: string, fn: (absPath: string) => T): T {
+  const absPath = resolve(ROOT, relPath);
+  writeFileSync(absPath, content, "utf8");
+  try {
+    return fn(absPath);
+  } finally {
+    if (existsSync(absPath)) unlinkSync(absPath);
+  }
+}
+
+describe("Repository invariants & package provenance", () => {
+  test("zero tracked .wgsl files exist in git", () => {
+    const res = runCmd(["git", "ls-files", "*.wgsl"]);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.trim()).toBe("");
+  });
+
+  test("zero UI framework dependencies in package.json", () => {
+    const raw: unknown = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    expect(isRecord(raw)).toBe(true);
+    if (!isRecord(raw)) return;
+
+    const banned = ["solid-js", "@solidjs/web", "vite-plugin-solid", "react"];
+    const sections = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+    for (const sec of sections) {
+      const deps = raw[sec];
+      if (!isRecord(deps)) continue;
+      for (const pkg of banned) {
+        expect(Object.prototype.hasOwnProperty.call(deps, pkg)).toBe(false);
+      }
+    }
+  });
+
+  test("SHA-256 provenance matches sibling ../hull/js/{hull-sdk,hull-vite}/dist/index.js", () => {
+    const pairs = [
+      {
+        installed: resolve(ROOT, "node_modules/@hull-lang/sdk/dist/index.js"),
+        sibling: resolve(ROOT, "../hull/js/hull-sdk/dist/index.js"),
+      },
+      {
+        installed: resolve(ROOT, "node_modules/@hull-lang/vite/dist/index.js"),
+        sibling: resolve(ROOT, "../hull/js/hull-vite/dist/index.js"),
+      },
+    ];
+    for (const { installed, sibling } of pairs) {
+      expect(existsSync(installed)).toBe(true);
+      if (existsSync(sibling)) {
+        expect(sha256File(installed)).toBe(sha256File(sibling));
+      }
+    }
+  });
+
+  test("package.json exports .hull files before .ts wildcards and ships publishable dist/types/*.d.ts", () => {
+    const raw: unknown = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    expect(isRecord(raw)).toBe(true);
+    if (!isRecord(raw) || !isRecord(raw["exports"])) return;
+    const keys = Object.keys(raw["exports"]);
+    const coreHullIdx = keys.indexOf("./core/*.hull");
+    const coreTsIdx = keys.indexOf("./core/*");
+    const partsHullIdx = keys.indexOf("./parts/*.hull");
+    const partsTsIdx = keys.indexOf("./parts/*");
+    expect(coreHullIdx).toBeGreaterThanOrEqual(0);
+    expect(partsHullIdx).toBeGreaterThanOrEqual(0);
+    expect(coreHullIdx).toBeLessThan(coreTsIdx);
+    expect(partsHullIdx).toBeLessThan(partsTsIdx);
+    expect(existsSync(resolve(ROOT, "dist/types/core/render/camera.d.ts"))).toBe(true);
+    expect(existsSync(resolve(ROOT, "dist/types/parts/water/ocean.d.ts"))).toBe(true);
+  });
+
+  test("external consumer resolves @hull-lang/engine .hull exports directly to .hull files (not .hull.ts)", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "hull-engine-consumer-"));
+    try {
+      mkdirSync(join(tmpDir, "node_modules", "@hull-lang"), { recursive: true });
+      symlinkSync(ROOT, join(tmpDir, "node_modules", "@hull-lang", "engine"), "dir");
+      writeFileSync(join(tmpDir, "package.json"), JSON.stringify({ name: "ext-consumer", type: "module" }), "utf8");
+
+      const expectedSlab = realpathSync(resolve(ROOT, "core/slab.hull"));
+      const expectedSurface = realpathSync(resolve(ROOT, "parts/water/surface.hull"));
+      const expectedCamera = realpathSync(resolve(ROOT, "core/render/camera.ts"));
+
+      const bunSlab = Bun.resolveSync("@hull-lang/engine/core/slab.hull", tmpDir);
+      const bunSurface = Bun.resolveSync("@hull-lang/engine/parts/water/surface.hull", tmpDir);
+      const bunCamera = Bun.resolveSync("@hull-lang/engine/core/render/camera", tmpDir);
+      expect(bunSlab.endsWith(".hull")).toBe(true);
+      expect(bunSlab.endsWith(".hull.ts")).toBe(false);
+      expect(bunSurface.endsWith(".hull")).toBe(true);
+      expect(bunSurface.endsWith(".hull.ts")).toBe(false);
+      expect(realpathSync(bunSlab)).toBe(expectedSlab);
+      expect(realpathSync(bunSurface)).toBe(expectedSurface);
+      expect(realpathSync(bunCamera)).toBe(expectedCamera);
+
+      const req = createRequire(join(tmpDir, "consumer.mjs"));
+      const nodeSlab = req.resolve("@hull-lang/engine/core/slab.hull");
+      const nodeSurface = req.resolve("@hull-lang/engine/parts/water/surface.hull");
+      expect(nodeSlab.endsWith(".hull")).toBe(true);
+      expect(nodeSlab.endsWith(".hull.ts")).toBe(false);
+      expect(nodeSurface.endsWith(".hull")).toBe(true);
+      expect(nodeSurface.endsWith(".hull.ts")).toBe(false);
+      expect(realpathSync(nodeSlab)).toBe(expectedSlab);
+      expect(realpathSync(nodeSurface)).toBe(expectedSurface);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Fail-closed layer isolation negative controls", () => {
+  test("core/ -> parts/ .hull import is rejected by hull check with E_LAYER_IMPORT", () => {
+    const rel = "core/__neg_layer_import_test.hull";
+    const src = 'use "../parts/water/surface.hull"\nhull NegBox[1] { v: f32 }\n';
+    const res = withTempFile(rel, src, () => runCmd([HULL_BIN, "check", "--json", rel]));
+    expect(res.exitCode).not.toBe(0);
+    expect(`${res.stdout}\n${res.stderr}`).toContain("E_LAYER_IMPORT");
+  });
+
+  test("core/ -> parts/ .ts import is rejected by tsc -b core/tsconfig.json --force", () => {
+    const rel = "core/__neg_layer_import_test.ts";
+    const src = 'import { MLP_INPUT_DIM } from "../parts/nn/weights.ts";\nexport const n = MLP_INPUT_DIM;\n';
+    const res = withTempFile(rel, src, () => runCmd([TSC_BIN, "-b", "core/tsconfig.json", "--force"]));
+    expect(res.exitCode).not.toBe(0);
+    expect(`${res.stdout}\n${res.stderr}`).toMatch(/TS6059|TS6307|error TS/);
+  });
+
+  test("games/fixture-arena/ -> parts/ .hull import is rejected by hull check with E_LAYER_IMPORT", () => {
+    const rel = "games/fixture-arena/_neg_parts.hull";
+    const src = 'use "../../parts/water/surface.hull"\nhull NegArena[1] { v: f32 }\n';
+    const res = withTempFile(rel, src, () => runCmd([HULL_BIN, "check", "--json", rel]));
+    expect(res.exitCode).not.toBe(0);
+    expect(`${res.stdout}\n${res.stderr}`).toContain("E_LAYER_IMPORT");
+  });
+
+  test("games/fixture-arena/ -> parts/ .ts import is rejected by tsc -b games/fixture-arena/tsconfig.json --force", () => {
+    const rel = "games/fixture-arena/__neg_layer_import_test.ts";
+    const src = 'import { MLP_INPUT_DIM } from "../../parts/nn/weights.ts";\nexport const n = MLP_INPUT_DIM;\n';
+    const res = withTempFile(rel, src, () =>
+      runCmd([TSC_BIN, "-b", "games/fixture-arena/tsconfig.json", "--force"]),
+    );
+    expect(res.exitCode).not.toBe(0);
+    expect(`${res.stdout}\n${res.stderr}`).toMatch(/TS6059|TS6307|error TS/);
+  });
+});

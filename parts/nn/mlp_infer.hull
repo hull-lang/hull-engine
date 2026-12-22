@@ -1,0 +1,63 @@
+// Pure Hull 64 -> 64 -> 6 Micro-NN forward pass (4,550 f32 weights = 18,200 B).
+// Ready for direct embedding inside sim.hull for zero-JS Wasm AI inference.
+
+@budget(hull_kb: 32, tables: 4)
+
+hull MlpWeights[1] {
+  data: [4550]f32
+}
+
+hull MlpObs[1] {
+  data: [64]f32
+}
+
+hull MlpHidden[1] {
+  data: [64]f32
+}
+
+hull MlpAction[1] {
+  data: [6]f32
+}
+
+@shared
+fn mlp_tanh(x: f32) -> f32 {
+  if x >= 10.0 {
+    return 1.0
+  }
+  if x <= -10.0 {
+    return -1.0
+  }
+  if x >= 0.0 {
+    let e = exp(-2.0 * x)
+    return (1.0 - e) / (1.0 + e)
+  }
+  let e = exp(2.0 * x)
+  return (e - 1.0) / (e + 1.0)
+}
+
+pub action mlp_forward() effects pure {
+  MlpWeights.len = u32(1)
+  MlpObs.len = u32(1)
+  MlpHidden.len = u32(1)
+  MlpAction.len = u32(1)
+
+  // Layer 1: 64 -> 64 with tanh (W1 at 0..4095, b1 at 4096..4159)
+  for h in 0..64 {
+    let row = h * 64
+    let mut acc: f32 = MlpWeights.data[4096 + h]
+    for i in 0..64 {
+      acc += MlpWeights.data[row + i] * MlpObs.data[i]
+    }
+    MlpHidden.data[h] = mlp_tanh(acc)
+  }
+
+  // Layer 2: 64 -> 6 with tanh (W2 at 4160..4543, b2 at 4544..4549)
+  for o in 0..6 {
+    let row = 4160 + o * 64
+    let mut acc: f32 = MlpWeights.data[4544 + o]
+    for h in 0..64 {
+      acc += MlpWeights.data[row + h] * MlpHidden.data[h]
+    }
+    MlpAction.data[o] = mlp_tanh(acc)
+  }
+}

@@ -1,0 +1,198 @@
+// Domain-neutral GPU-driven frustum culling and indirect draw compaction (`@compute` + `@shared`).
+// Zero hand-written WGSL. Supports both direct `Transforms` culling (`cull_transforms`) and
+// generic multi-batch bounding-sphere culling (`cull_items`), emitting WebGPU DrawIndirect /
+// DrawIndexedIndirect arguments directly into `CullIndirect.args` with atomic compaction.
+
+use "../slab.hull"
+
+uniform hull CullUniforms[1] {
+  // x: item_count, y: batch_count (1..8), z: batch_stride, w: radius_scale
+  params0: Vec4
+  // x: min_radius, y: test_far (>0.5 enables far plane), z: pad, w: pad
+  params1: Vec4
+  // Column-major WebGPU clip-space viewProj matrix columns (clip Z in [0, 1])
+  vp_c0: Vec4
+  vp_c1: Vec4
+  vp_c2: Vec4
+  vp_c3: Vec4
+}
+
+// 8 draw batches x 5 u32s = 40 u32s (20B stride; matches DrawIndirect and DrawIndexedIndirect).
+// Word 1 of each 5-u32 slot (`args[b * 5 + 1]`) is atomically incremented as `instanceCount`.
+gpu hull CullIndirect[40] {
+  args: [40]u32
+}
+
+// Compacted visible source indices per batch: batch `b` occupies `[b * stride .. b * stride + count)`.
+gpu hull CullVisible[2048] {
+  indices: [2048]u32
+}
+
+// Generic culling input table for arbitrary multi-batch scenes.
+// Declared `@ephemeral hull` so Wasm simulations can populate it zero-copy without
+// affecting `hull_slab_hash()` or rollback snapshots, while `@compute` reads it on GPU.
+// cx/cy/cz: world center, radius: bounding sphere radius (< 0 skips).
+// packed: bits 0..2 = batch_id (0..7), bit 4 = active (16), bits 5..31 = source_index.
+@ephemeral hull CullItems[2048] {
+  cx: [2048]f32
+  cy: [2048]f32
+  cz: [2048]f32
+  radius: [2048]f32
+  packed: [2048]u32
+}
+
+@shared fn cull_plane_ok(
+  px: f32,
+  py: f32,
+  pz: f32,
+  pw: f32,
+  cx: f32,
+  cy: f32,
+  cz: f32,
+  r: f32
+) -> bool {
+  let plen = sqrt(px * px + py * py + pz * pz)
+  return px * cx + py * cy + pz * cz + pw + r * plen >= 0.0
+}
+
+// Tests bounding sphere (cx, cy, cz, r) against the 5 or 6 WebGPU frustum planes
+// extracted directly from column-major viewProj columns (c0..c3).
+@shared fn cull_sphere_in_vp(
+  c0x: f32, c0y: f32, c0z: f32, c0w: f32,
+  c1x: f32, c1y: f32, c1z: f32, c1w: f32,
+  c2x: f32, c2y: f32, c2z: f32, c2w: f32,
+  c3x: f32, c3y: f32, c3z: f32, c3w: f32,
+  cx: f32, cy: f32, cz: f32, r: f32,
+  test_far: f32
+) -> bool {
+  // Left: row3 + row0
+  if not cull_plane_ok(c0w + c0x, c1w + c1x, c2w + c2x, c3w + c3x, cx, cy, cz, r) {
+    return false
+  }
+  // Right: row3 - row0
+  if not cull_plane_ok(c0w - c0x, c1w - c1x, c2w - c2x, c3w - c3x, cx, cy, cz, r) {
+    return false
+  }
+  // Bottom: row3 + row1
+  if not cull_plane_ok(c0w + c0y, c1w + c1y, c2w + c2y, c3w + c3y, cx, cy, cz, r) {
+    return false
+  }
+  // Top: row3 - row1
+  if not cull_plane_ok(c0w - c0y, c1w - c1y, c2w - c2y, c3w - c3y, cx, cy, cz, r) {
+    return false
+  }
+  // Near (WebGPU z >= 0): row2
+  if not cull_plane_ok(c0z, c1z, c2z, c3z, cx, cy, cz, r) {
+    return false
+  }
+  // Far (WebGPU z <= w): row3 - row2
+  if test_far > 0.5 {
+    if not cull_plane_ok(c0w - c0z, c1w - c1z, c2w - c2z, c3w - c3z, cx, cy, cz, r) {
+      return false
+    }
+  }
+  return true
+}
+
+// Pass 1: resets `instanceCount` (`args[b * 5 + 1]`) to 0 for batches 0..batch_count-1.
+@compute(64)
+fn cull_reset_batches(i: u32, u: CullUniforms, indirect: mut CullIndirect) {
+  let batch_count = min(u32(u.params0.y), u32(8))
+  if i >= batch_count {
+    return
+  }
+  indirect.args[i * u32(5) + u32(1)] = u32(0)
+}
+
+// Pass 2A: direct frustum culling & compaction over `core/slab.hull` `Transforms` into batch 0.
+@compute(64)
+fn cull_transforms(
+  i: u32,
+  u: CullUniforms,
+  t: Transforms,
+  vis: mut CullVisible,
+  indirect: mut CullIndirect
+) {
+  let count = min(u32(u.params0.x), u32(2048))
+  if i >= count {
+    return
+  }
+  if t.flags[i] == u32(0) {
+    return
+  }
+  let radius = max(abs(t.scale[i]) * u.params0.w, u.params1.x)
+  let visible = cull_sphere_in_vp(
+    u.vp_c0.x, u.vp_c0.y, u.vp_c0.z, u.vp_c0.w,
+    u.vp_c1.x, u.vp_c1.y, u.vp_c1.z, u.vp_c1.w,
+    u.vp_c2.x, u.vp_c2.y, u.vp_c2.z, u.vp_c2.w,
+    u.vp_c3.x, u.vp_c3.y, u.vp_c3.z, u.vp_c3.w,
+    t.pos_x[i], t.pos_y[i], t.pos_z[i], radius,
+    u.params1.y
+  )
+  if not visible {
+    return
+  }
+  let stride = max(u32(u.params0.z), u32(1))
+  let slot = atomic_add(indirect.args[1], u32(1))
+  if slot < stride and slot < u32(2048) {
+    vis.indices[slot] = i
+  }
+}
+
+// Pass 2B: generic multi-batch frustum culling & compaction over `CullItems` (up to 8 batches).
+@compute(64)
+fn cull_items(
+  i: u32,
+  u: CullUniforms,
+  items: CullItems,
+  vis: mut CullVisible,
+  indirect: mut CullIndirect
+) {
+  let count = min(u32(u.params0.x), u32(2048))
+  if i >= count {
+    return
+  }
+  let m = items.packed[i]
+  if (m & u32(16)) == u32(0) {
+    return
+  }
+  let r = items.radius[i]
+  if r < 0.0 {
+    return
+  }
+  let visible = cull_sphere_in_vp(
+    u.vp_c0.x, u.vp_c0.y, u.vp_c0.z, u.vp_c0.w,
+    u.vp_c1.x, u.vp_c1.y, u.vp_c1.z, u.vp_c1.w,
+    u.vp_c2.x, u.vp_c2.y, u.vp_c2.z, u.vp_c2.w,
+    u.vp_c3.x, u.vp_c3.y, u.vp_c3.z, u.vp_c3.w,
+    items.cx[i], items.cy[i], items.cz[i], r,
+    u.params1.y
+  )
+  if not visible {
+    return
+  }
+  let batch = m & u32(7)
+  let stride = max(u32(u.params0.z), u32(1))
+  let local_slot = atomic_add(indirect.args[batch * u32(5) + u32(1)], u32(1))
+  if local_slot < stride {
+    let out_idx = batch * stride + local_slot
+    if out_idx < u32(2048) {
+      vis.indices[out_idx] = m >> u32(5)
+    }
+  }
+}
+
+// Pass 3: clamps each batch's `instanceCount` (`args[b * 5 + 1]`) to `batch_stride` so indirect
+// draws never read past a batch's compacted slice in `CullVisible.indices`.
+@compute(64)
+fn cull_clamp_batches(i: u32, u: CullUniforms, indirect: mut CullIndirect) {
+  let batch_count = min(u32(u.params0.y), u32(8))
+  if i >= batch_count {
+    return
+  }
+  let stride = max(u32(u.params0.z), u32(1))
+  let cur = indirect.args[i * u32(5) + u32(1)]
+  if cur > stride {
+    indirect.args[i * u32(5) + u32(1)] = stride
+  }
+}

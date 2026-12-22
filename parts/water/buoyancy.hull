@@ -1,0 +1,187 @@
+// Domain-neutral 4-point wave buoyancy and floating body physics built directly
+// over `parts/water/surface.hull` (`@shared` wave_height, wave_normal_x, wave_normal_z).
+// All physical constants live in `BuoyancyParams[1]` with clean physical defaults.
+
+use "./surface.hull"
+
+hull BuoyancyParams[1] {
+  air_drag: f32
+  gravity: f32
+  horiz_drag: f32
+  max_submersion: f32
+  slam_crest_high: f32
+  slam_crest_low: f32
+  slam_vel_thresh: f32
+  slope_force: f32
+  stiffness: f32
+  tilt_blend: f32
+  tilt_clamp: f32
+  tilt_scale: f32
+  vert_damping: f32
+  wind_coupling: f32
+}
+
+@ephemeral
+hull BuoyancyOut[1] {
+  heave: f32
+  pitch: f32
+  roll: f32
+  slam_impulse: f32
+}
+
+@ephemeral
+hull FloatBodyOut[1] {
+  x: f32
+  y: f32
+  z: f32
+  vx: f32
+  vy: f32
+  vz: f32
+  pitch: f32
+  roll: f32
+}
+
+// Initializes `BuoyancyParams[0]` with clean physical defaults.
+fn init_buoyancy_defaults() {
+  BuoyancyParams.len = u32(1)
+  BuoyancyParams.gravity[0] = 9.81
+  BuoyancyParams.stiffness[0] = 24.0
+  BuoyancyParams.vert_damping[0] = 4.2
+  BuoyancyParams.horiz_drag[0] = 1.85
+  BuoyancyParams.air_drag[0] = 0.25
+  BuoyancyParams.slope_force[0] = 5.2
+  BuoyancyParams.wind_coupling[0] = 0.14
+  BuoyancyParams.max_submersion[0] = 2.5
+  BuoyancyParams.slam_crest_low[0] = 0.22
+  BuoyancyParams.slam_crest_high[0] = 0.42
+  BuoyancyParams.slam_vel_thresh[0] = -0.45
+  BuoyancyParams.tilt_scale[0] = 1.1
+  BuoyancyParams.tilt_clamp[0] = 0.75
+  BuoyancyParams.tilt_blend[0] = 6.0
+}
+
+// 4-point wave buoyancy probe (fore, aft, right, left) on @shared wave_height.
+// Writes heave, pitch, roll, and slam_impulse to `BuoyancyOut[0]` and returns heave.
+fn sample_buoyancy_4pt(
+  cx: f32,
+  cz: f32,
+  yaw: f32,
+  half_len: f32,
+  half_beam: f32,
+  prev_vy: f32,
+  sim_time: f32,
+  amp_scale: f32
+) -> f32 {
+  if BuoyancyParams.len == 0 {
+    init_buoyancy_defaults()
+  }
+
+  let fx = sin(yaw)
+  let fz = cos(yaw)
+  let rx = cos(yaw)
+  let rz = -sin(yaw)
+
+  let h_fore = wave_height_params(cx + fx * half_len, cz + fz * half_len, sim_time, amp_scale)
+  let h_aft = wave_height_params(cx - fx * half_len, cz - fz * half_len, sim_time, amp_scale)
+  let h_right = wave_height_params(cx + rx * half_beam, cz + rz * half_beam, sim_time, amp_scale)
+  let h_left = wave_height_params(cx - rx * half_beam, cz - rz * half_beam, sim_time, amp_scale)
+
+  let heave = 0.25 * (h_fore + h_aft + h_right + h_left)
+  let pitch = atan2(h_fore - h_aft, max(half_len * 2.0, 0.5))
+  let roll = atan2(h_left - h_right, max(half_beam * 2.0, 0.5))
+
+  let crest_low = BuoyancyParams.slam_crest_low[0]
+  let crest_high = BuoyancyParams.slam_crest_high[0]
+  let vel_thresh = BuoyancyParams.slam_vel_thresh[0]
+
+  let fore_crest = h_fore - heave
+  let mut slam: f32 = 0.0
+  if fore_crest > crest_low and prev_vy < vel_thresh {
+    slam = (fore_crest - crest_low) * (-prev_vy)
+  } else if fore_crest > crest_high {
+    slam = (fore_crest - crest_high) * 1.15
+  }
+
+  BuoyancyOut.len = u32(1)
+  BuoyancyOut.heave[0] = heave
+  BuoyancyOut.pitch[0] = pitch
+  BuoyancyOut.roll[0] = roll
+  BuoyancyOut.slam_impulse[0] = slam
+  return heave
+}
+
+// Floating body physics on @shared wave_height and analytical wave normals.
+// Writes integrated pose and velocity into `FloatBodyOut[0]`.
+fn step_floating_body(
+  x: f32,
+  y: f32,
+  z: f32,
+  vx: f32,
+  vy: f32,
+  vz: f32,
+  pitch: f32,
+  roll: f32,
+  dt: f32,
+  sim_time: f32,
+  amp_scale: f32,
+  wind_x: f32,
+  wind_z: f32
+) {
+  if BuoyancyParams.len == 0 {
+    init_buoyancy_defaults()
+  }
+
+  let gravity = BuoyancyParams.gravity[0]
+  let stiffness = BuoyancyParams.stiffness[0]
+  let vert_damping = BuoyancyParams.vert_damping[0]
+  let horiz_drag = BuoyancyParams.horiz_drag[0]
+  let air_drag = BuoyancyParams.air_drag[0]
+  let slope_force = BuoyancyParams.slope_force[0]
+  let wind_coupling = BuoyancyParams.wind_coupling[0]
+  let max_submersion = BuoyancyParams.max_submersion[0]
+  let tilt_scale = BuoyancyParams.tilt_scale[0]
+  let tilt_clamp = BuoyancyParams.tilt_clamp[0]
+  let tilt_blend = BuoyancyParams.tilt_blend[0]
+
+  let wh = wave_height_params(x, z, sim_time, amp_scale)
+  let wnx = wave_normal_x_params(x, z, sim_time, amp_scale)
+  let wnz = wave_normal_z_params(x, z, sim_time, amp_scale)
+
+  let mut nvx = vx
+  let mut nvy = vy
+  let mut nvz = vz
+
+  if y < wh {
+    let depth = min(wh - y, max_submersion)
+    nvy += (depth * stiffness - gravity) * dt
+    nvy *= max(0.0, 1.0 - vert_damping * dt)
+    nvx += (wnx * slope_force + wind_x * wind_coupling) * dt
+    nvz += (wnz * slope_force + wind_z * wind_coupling) * dt
+    let h_drag = max(0.0, 1.0 - horiz_drag * dt)
+    nvx *= h_drag
+    nvz *= h_drag
+  } else {
+    nvy -= gravity * dt
+    let a_drag = max(0.0, 1.0 - air_drag * dt)
+    nvx *= a_drag
+    nvz *= a_drag
+  }
+
+  let nx = x + nvx * dt
+  let ny = y + nvy * dt
+  let nz = z + nvz * dt
+
+  let target_pitch = clamp(-wnz * tilt_scale, -tilt_clamp, tilt_clamp)
+  let target_roll = clamp(wnx * tilt_scale, -tilt_clamp, tilt_clamp)
+  let blend = clamp(tilt_blend * dt, 0.0, 1.0)
+
+  FloatBodyOut.len = u32(1)
+  FloatBodyOut.x[0] = nx
+  FloatBodyOut.y[0] = ny
+  FloatBodyOut.z[0] = nz
+  FloatBodyOut.vx[0] = nvx
+  FloatBodyOut.vy[0] = nvy
+  FloatBodyOut.vz[0] = nvz
+  FloatBodyOut.pitch[0] = pitch + (target_pitch - pitch) * blend
+  FloatBodyOut.roll[0] = roll + (target_roll - roll) * blend
+}

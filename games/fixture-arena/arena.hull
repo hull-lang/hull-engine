@@ -1,0 +1,671 @@
+// Isolated 3D hover-cube arena game built strictly over core/slab.hull and core/physics.hull.
+// Two competing cube bots, four static arena pillars, and swept laser bolts.
+
+use "../../core/slab.hull"
+use "../../core/physics.hull"
+
+@budget(hull_kb: 512, tables: 20)
+
+enum BotState {
+  Active
+  Destroyed
+}
+
+hull ArenaState[1] {
+  seed: u32
+  bot_count: u32
+  pillar_count: u32
+  arena_radius: f32
+  shots_fired: u32
+  hits_landed: u32
+}
+
+hull ArenaMatch[1] {
+  done: u32
+  outcome: u32
+  score: f32
+  progress: f32
+  damage_dealt: f32
+  damage_taken: f32
+  tick: u32
+  winner_team: u32
+}
+
+hull Bots[16] {
+  pos_x: [16]f32
+  pos_y: [16]f32
+  pos_z: [16]f32
+  vel_x: [16]f32
+  vel_z: [16]f32
+  yaw: [16]f32
+  hp: [16]f32
+  max_hp: [16]f32
+  fire_cd: [16]f32
+  team: [16]u32
+  state: [16]BotState
+  collider_idx: [16]i32
+}
+
+hull Pillars[16] {
+  pos_x: [16]f32
+  pos_y: [16]f32
+  pos_z: [16]f32
+  half_x: [16]f32
+  half_y: [16]f32
+  half_z: [16]f32
+  radius: [16]f32
+  collider_idx: [16]i32
+}
+
+hull Bolts[64] {
+  alive: [64]u32
+  owner_bot: [64]i32
+  ignore_collider: [64]i32
+  pos_x: [64]f32
+  pos_y: [64]f32
+  pos_z: [64]f32
+  vel_x: [64]f32
+  vel_y: [64]f32
+  vel_z: [64]f32
+  yaw: [64]f32
+  ttl: [64]f32
+  damage: [64]f32
+}
+
+fn sync_colliders() {
+  for b in 0..2 {
+    let ci = Bots.collider_idx[b]
+    if ci >= 0 and ci < 2048 {
+      Colliders.pos_x[ci] = Bots.pos_x[b]
+      Colliders.pos_y[ci] = Bots.pos_y[b]
+      Colliders.pos_z[ci] = Bots.pos_z[b]
+      Colliders.yaw[ci] = Bots.yaw[b]
+      if Bots.state[b] == BotState.Active {
+        Colliders.layer[ci] = u32(1)
+        Colliders.mask[ci] = u32(3)
+        Colliders.prop_flags[ci] = u32(1)
+      } else {
+        Colliders.layer[ci] = u32(0)
+        Colliders.mask[ci] = u32(0)
+        Colliders.prop_flags[ci] = u32(0)
+      }
+    }
+  }
+}
+
+fn sync_transforms() {
+  // Slot 0: arena floor slab (scale=12 gives 42m culling radius under radiusScale=3.5)
+  Transforms.pos_x[0] = 0.0
+  Transforms.pos_y[0] = -0.2
+  Transforms.pos_z[0] = 0.0
+  Transforms.yaw[0] = 0.0
+  Transforms.pitch[0] = 0.0
+  Transforms.roll[0] = 0.0
+  Transforms.scale[0] = 12.0
+  Transforms.flags[0] = u32(1)
+
+  // Slots 1..2: cube bots
+  for b in 0..2 {
+    let ti = 1 + b
+    Transforms.pos_x[ti] = Bots.pos_x[b]
+    Transforms.pos_y[ti] = Bots.pos_y[b]
+    Transforms.pos_z[ti] = Bots.pos_z[b]
+    Transforms.yaw[ti] = Bots.yaw[b]
+    Transforms.pitch[ti] = 0.0
+    Transforms.roll[ti] = 0.0
+    if Bots.state[b] == BotState.Active {
+      Transforms.scale[ti] = 1.0
+      Transforms.flags[ti] = u32(2 + b)
+    } else {
+      Transforms.scale[ti] = 0.0
+      Transforms.flags[ti] = u32(0)
+    }
+  }
+
+  // Slots 3..6: 4 static pillars
+  for p in 0..4 {
+    let ti = 3 + p
+    Transforms.pos_x[ti] = Pillars.pos_x[p]
+    Transforms.pos_y[ti] = Pillars.pos_y[p]
+    Transforms.pos_z[ti] = Pillars.pos_z[p]
+    Transforms.yaw[ti] = 0.0
+    Transforms.pitch[ti] = 0.0
+    Transforms.roll[ti] = 0.0
+    Transforms.scale[ti] = 1.0
+    Transforms.flags[ti] = u32(4)
+  }
+
+  // Slots 7..70: 1-to-1 laser bolt slots for artifact-free prev->curr interpolation
+  for k in 0..64 {
+    let ti = 7 + k
+    if Bolts.alive[k] != u32(0) {
+      Transforms.pos_x[ti] = Bolts.pos_x[k]
+      Transforms.pos_y[ti] = Bolts.pos_y[k]
+      Transforms.pos_z[ti] = Bolts.pos_z[k]
+      Transforms.yaw[ti] = Bolts.yaw[k]
+      Transforms.pitch[ti] = 0.0
+      Transforms.roll[ti] = 0.0
+      Transforms.scale[ti] = 1.0
+      Transforms.flags[ti] = u32(5)
+    } else {
+      Transforms.pos_x[ti] = 0.0
+      Transforms.pos_y[ti] = 0.0
+      Transforms.pos_z[ti] = 0.0
+      Transforms.yaw[ti] = 0.0
+      Transforms.pitch[ti] = 0.0
+      Transforms.roll[ti] = 0.0
+      Transforms.scale[ti] = 0.0
+      Transforms.flags[ti] = u32(0)
+    }
+  }
+  Transforms.len = u32(71)
+}
+
+fn emit_arena_debug_draws() {
+  let r = ArenaState.arena_radius[0]
+  let y: f32 = 0.08
+  let segs: i32 = 24
+  let tau: f32 = 6.2831853
+  let border_col: u32 = u32(4293848832) // 0xFFEEB800 -> ABGR warm amber
+  for s in 0..segs {
+    let a0 = (f32(s) / f32(segs)) * tau
+    let a1 = (f32(s + 1) / f32(segs)) * tau
+    push_debug_draw(
+      u32(1),
+      cos(a0) * r,
+      y,
+      sin(a0) * r,
+      cos(a1) * r,
+      y,
+      sin(a1) * r,
+      border_col
+    )
+  }
+
+  // Bot heading vectors
+  for b in 0..2 {
+    if Bots.state[b] == BotState.Active {
+      let bx = Bots.pos_x[b]
+      let by = Bots.pos_y[b]
+      let bz = Bots.pos_z[b]
+      let fx = sin(Bots.yaw[b]) * 3.0
+      let fz = cos(Bots.yaw[b]) * 3.0
+      let mut col: u32 = u32(4294959136) // cyan-ish ABGR
+      if b == 1 {
+        col = u32(4281571583) // orange ABGR
+      }
+      push_debug_draw(u32(1), bx, by, bz, bx + fx, by, bz + fz, col)
+    }
+  }
+}
+
+fn spawn_bolt(owner: i32) {
+  if owner < 0 or owner >= 2 {
+    return
+  }
+  if Bots.state[owner] != BotState.Active {
+    return
+  }
+  if Bots.fire_cd[owner] > 0.0 {
+    return
+  }
+
+  let mut slot: i32 = -1
+  for k in 0..64 {
+    if Bolts.alive[k] == u32(0) and slot < 0 {
+      slot = k
+    }
+  }
+  if slot < 0 or slot >= 64 {
+    return
+  }
+
+  let yaw = Bots.yaw[owner]
+  let dir_x = sin(yaw)
+  let dir_z = cos(yaw)
+  let speed: f32 = 46.0
+
+  Bolts.alive[slot] = u32(1)
+  Bolts.owner_bot[slot] = owner
+  Bolts.ignore_collider[slot] = Bots.collider_idx[owner]
+  Bolts.pos_x[slot] = Bots.pos_x[owner] + dir_x * 1.6
+  Bolts.pos_y[slot] = Bots.pos_y[owner]
+  Bolts.pos_z[slot] = Bots.pos_z[owner] + dir_z * 1.6
+  Bolts.vel_x[slot] = dir_x * speed
+  Bolts.vel_y[slot] = 0.0
+  Bolts.vel_z[slot] = dir_z * speed
+  Bolts.yaw[slot] = yaw
+  Bolts.ttl[slot] = 1.4
+  Bolts.damage[slot] = 18.0
+  Bolts.len = u32(64)
+
+  let ti = 7 + slot
+  Transforms.prev_pos_x[ti] = Bolts.pos_x[slot]
+  Transforms.prev_pos_y[ti] = Bolts.pos_y[slot]
+  Transforms.prev_pos_z[ti] = Bolts.pos_z[slot]
+  Transforms.prev_yaw[ti] = yaw
+  Transforms.prev_pitch[ti] = 0.0
+  Transforms.prev_roll[ti] = 0.0
+
+  Bots.fire_cd[owner] = 0.35
+  ArenaState.shots_fired[0] = wrapping_add(ArenaState.shots_fired[0], u32(1))
+  push_sound(u32(1), Bolts.pos_x[slot], Bolts.pos_y[slot], Bolts.pos_z[slot], 0.7, 1.0)
+}
+
+fn drive_ai_bot(dt: f32) {
+  if Bots.state[1] != BotState.Active {
+    return
+  }
+  let tx = Bots.pos_x[0]
+  let tz = Bots.pos_z[0]
+  let bx = Bots.pos_x[1]
+  let bz = Bots.pos_z[1]
+  let dx = tx - bx
+  let dz = tz - bz
+  let dist = sqrt(max(dx * dx + dz * dz, 0.0001))
+  let desired_yaw = atan2(dx, dz)
+
+  // Turn smoothly toward Bot 0
+  let yaw_err = wrap_angle(desired_yaw - Bots.yaw[1])
+  Bots.yaw[1] = wrap_angle(Bots.yaw[1] + clamp(yaw_err, -4.0 * dt, 4.0 * dt))
+
+  // Orbit strafe + distance regulation, steered away from nearby obstacles
+  let dir_x = dx / dist
+  let dir_z = dz / dist
+  let perp_x = -dir_z
+  let perp_z = dir_x
+  let mut approach: f32 = 0.0
+  if dist > 14.0 {
+    approach = 0.75
+  } else if dist < 8.0 {
+    approach = -0.6
+  }
+  let mut strafe: f32 = 0.85
+  let probe_x = bx + perp_x * 3.0
+  let probe_z = bz + perp_z * 3.0
+  let obs_clear = clearance_at(probe_x, Bots.pos_y[1], probe_z, 1.35)
+  let ring_clear = clearance_to_circle(probe_x, probe_z, 1.35, 0.0, 0.0, ArenaState.arena_radius[0])
+  if min(obs_clear, ring_clear) < 0.8 {
+    strafe = -0.85
+  }
+
+  let speed: f32 = 9.5
+  let target_vx = (dir_x * approach + perp_x * strafe) * speed
+  let target_vz = (dir_z * approach + perp_z * strafe) * speed
+  let blend = clamp(6.0 * dt, 0.0, 1.0)
+  Bots.vel_x[1] = Bots.vel_x[1] + (target_vx - Bots.vel_x[1]) * blend
+  Bots.vel_z[1] = Bots.vel_z[1] + (target_vz - Bots.vel_z[1]) * blend
+
+  // Fire periodically when reasonably aligned with Bot 0
+  if Bots.state[0] == BotState.Active and abs(yaw_err) < 0.35 and Bots.fire_cd[1] <= 0.0 {
+    spawn_bolt(1)
+  }
+}
+
+pub action reset_arena(seed: u32, dt: f32) {
+  let mut clamped_dt: f32 = 0.016666668
+  if dt > 0.0 {
+    clamped_dt = clamp(dt, 0.001, 0.1)
+  }
+  core_reset_slab(seed, clamped_dt)
+
+  ArenaState.len = u32(1)
+  ArenaState.seed[0] = seed
+  ArenaState.bot_count[0] = u32(2)
+  ArenaState.pillar_count[0] = u32(4)
+  ArenaState.arena_radius[0] = 26.0
+  ArenaState.shots_fired[0] = u32(0)
+  ArenaState.hits_landed[0] = u32(0)
+
+  ArenaMatch.len = u32(1)
+  ArenaMatch.done[0] = u32(0)
+  ArenaMatch.outcome[0] = u32(0)
+  ArenaMatch.score[0] = 0.0
+  ArenaMatch.progress[0] = 0.0
+  ArenaMatch.damage_dealt[0] = 0.0
+  ArenaMatch.damage_taken[0] = 0.0
+  ArenaMatch.tick[0] = u32(0)
+  ArenaMatch.winner_team[0] = u32(0)
+
+  for i in 0..16 {
+    Bots.pos_x[i] = 0.0
+    Bots.pos_y[i] = 0.0
+    Bots.pos_z[i] = 0.0
+    Bots.vel_x[i] = 0.0
+    Bots.vel_z[i] = 0.0
+    Bots.yaw[i] = 0.0
+    Bots.hp[i] = 0.0
+    Bots.max_hp[i] = 0.0
+    Bots.fire_cd[i] = 0.0
+    Bots.team[i] = u32(0)
+    Bots.state[i] = BotState.Destroyed
+    Bots.collider_idx[i] = -1
+
+    Pillars.pos_x[i] = 0.0
+    Pillars.pos_y[i] = 0.0
+    Pillars.pos_z[i] = 0.0
+    Pillars.half_x[i] = 0.0
+    Pillars.half_y[i] = 0.0
+    Pillars.half_z[i] = 0.0
+    Pillars.radius[i] = 0.0
+    Pillars.collider_idx[i] = -1
+  }
+
+  for k in 0..64 {
+    Bolts.alive[k] = u32(0)
+    Bolts.owner_bot[k] = -1
+    Bolts.ignore_collider[k] = -1
+    Bolts.pos_x[k] = 0.0
+    Bolts.pos_y[k] = 0.0
+    Bolts.pos_z[k] = 0.0
+    Bolts.vel_x[k] = 0.0
+    Bolts.vel_y[k] = 0.0
+    Bolts.vel_z[k] = 0.0
+    Bolts.yaw[k] = 0.0
+    Bolts.ttl[k] = 0.0
+    Bolts.damage[k] = 0.0
+  }
+  Bolts.len = u32(0)
+
+  // Bot 0 at (-14, 1.2, 0), facing +X (yaw = +pi/2)
+  Bots.len = u32(2)
+  Bots.pos_x[0] = -14.0
+  Bots.pos_y[0] = 1.2
+  Bots.pos_z[0] = 0.0
+  Bots.yaw[0] = 1.5707964
+  Bots.hp[0] = 100.0
+  Bots.max_hp[0] = 100.0
+  Bots.fire_cd[0] = 0.0
+  Bots.team[0] = u32(0)
+  Bots.state[0] = BotState.Active
+  Bots.collider_idx[0] = 0
+
+  // Bot 1 at (14, 1.2, 0), facing -X (yaw = -pi/2)
+  Bots.pos_x[1] = 14.0
+  Bots.pos_y[1] = 1.2
+  Bots.pos_z[1] = 0.0
+  Bots.yaw[1] = -1.5707964
+  Bots.hp[1] = 100.0
+  Bots.max_hp[1] = 100.0
+  Bots.fire_cd[1] = 0.25
+  Bots.team[1] = u32(1)
+  Bots.state[1] = BotState.Active
+  Bots.collider_idx[1] = 1
+
+  // 4 static pillars at (+/-7, 2.5, +/-7)
+  Pillars.len = u32(4)
+  Pillars.pos_x[0] = -7.0
+  Pillars.pos_z[0] = -7.0
+  Pillars.pos_x[1] = 7.0
+  Pillars.pos_z[1] = -7.0
+  Pillars.pos_x[2] = -7.0
+  Pillars.pos_z[2] = 7.0
+  Pillars.pos_x[3] = 7.0
+  Pillars.pos_z[3] = 7.0
+
+  for p in 0..4 {
+    Pillars.pos_y[p] = 2.5
+    Pillars.half_x[p] = 1.4
+    Pillars.half_y[p] = 2.5
+    Pillars.half_z[p] = 1.4
+    Pillars.radius[p] = 1.8
+    Pillars.collider_idx[p] = 2 + p
+  }
+
+  // Register Colliders: 0..1 bots, 2..5 pillars
+  Colliders.len = u32(6)
+  for b in 0..2 {
+    Colliders.pos_x[b] = Bots.pos_x[b]
+    Colliders.pos_y[b] = Bots.pos_y[b]
+    Colliders.pos_z[b] = Bots.pos_z[b]
+    Colliders.half_x[b] = 1.1
+    Colliders.half_y[b] = 1.1
+    Colliders.half_z[b] = 1.1
+    Colliders.yaw[b] = Bots.yaw[b]
+    Colliders.radius[b] = 1.35
+    Colliders.layer[b] = u32(1)
+    Colliders.mask[b] = u32(3)
+    Colliders.prop_flags[b] = u32(1)
+    Colliders.owner_idx[b] = b
+  }
+
+  for p in 0..4 {
+    let ci = 2 + p
+    Colliders.pos_x[ci] = Pillars.pos_x[p]
+    Colliders.pos_y[ci] = Pillars.pos_y[p]
+    Colliders.pos_z[ci] = Pillars.pos_z[p]
+    Colliders.half_x[ci] = Pillars.half_x[p]
+    Colliders.half_y[ci] = Pillars.half_y[p]
+    Colliders.half_z[ci] = Pillars.half_z[p]
+    Colliders.yaw[ci] = 0.0
+    Colliders.radius[ci] = Pillars.radius[p]
+    Colliders.layer[ci] = u32(2)
+    Colliders.mask[ci] = u32(1)
+    Colliders.prop_flags[ci] = u32(1)
+    Colliders.owner_idx[ci] = 100 + p
+  }
+
+  // Camera framing the full arena
+  Camera.pos_x[0] = 0.0
+  Camera.pos_y[0] = 18.0
+  Camera.pos_z[0] = -28.0
+  Camera.target_x[0] = 0.0
+  Camera.target_y[0] = 1.5
+  Camera.target_z[0] = 0.0
+  Camera.fov[0] = 0.75
+
+  sync_transforms()
+  core_snapshot_transforms()
+  emit_arena_debug_draws()
+}
+
+pub action set_input(slot: i32, ax: f32, ay: f32, aim_yaw: f32, buttons: u32) {
+  if slot < 0 or slot >= 32 {
+    return
+  }
+  Input.axis_x[slot] = clamp(ax, -1.0, 1.0)
+  Input.axis_y[slot] = clamp(ay, -1.0, 1.0)
+  Input.aim_yaw[slot] = wrap_angle(aim_yaw)
+  Input.buttons[slot] = buttons
+  let next_len = slot + 1
+  if next_len > i32(Input.len) {
+    Input.len = u32(next_len)
+  }
+}
+
+pub action step_tick() {
+  core_snapshot_transforms()
+  core_clear_frame_events()
+
+  let dt = Clock.sim_dt[0]
+  let next_tick = wrapping_add(Clock.tick[0], u32(1))
+  Clock.tick[0] = next_tick
+  Clock.sim_time[0] = f32(next_tick) * dt
+  let sim_t = Clock.sim_time[0]
+
+  // Cooldowns & Bot 0 player input
+  for b in 0..2 {
+    if Bots.fire_cd[b] > 0.0 {
+      Bots.fire_cd[b] = max(Bots.fire_cd[b] - dt, 0.0)
+    }
+  }
+
+  if Bots.state[0] == BotState.Active {
+    let ax = Input.axis_x[0]
+    let ay = Input.axis_y[0]
+    let speed: f32 = 11.0
+    let target_vx = ax * speed
+    let target_vz = ay * speed
+    let blend = clamp(8.0 * dt, 0.0, 1.0)
+    Bots.vel_x[0] = Bots.vel_x[0] + (target_vx - Bots.vel_x[0]) * blend
+    Bots.vel_z[0] = Bots.vel_z[0] + (target_vz - Bots.vel_z[0]) * blend
+
+    if i32(Input.len) > 0 and (abs(Input.aim_yaw[0]) > 0.0001 or (Input.buttons[0] & u32(2)) != u32(0)) {
+      Bots.yaw[0] = Input.aim_yaw[0]
+    } else if abs(ax) > 0.05 or abs(ay) > 0.05 {
+      Bots.yaw[0] = atan2(ax, ay)
+    }
+
+    if (Input.buttons[0] & u32(1)) != u32(0) {
+      spawn_bolt(0)
+    }
+  }
+
+  // Bot 1 deterministic AI
+  drive_ai_bot(dt)
+
+  // Integrate bot positions + hover bob
+  for b in 0..2 {
+    if Bots.state[b] == BotState.Active {
+      Bots.pos_x[b] = Bots.pos_x[b] + Bots.vel_x[b] * dt
+      Bots.pos_z[b] = Bots.pos_z[b] + Bots.vel_z[b] * dt
+      Bots.pos_y[b] = 1.2 + 0.12 * sin(sim_t * 3.0 + f32(b) * 1.7)
+    }
+  }
+
+  // Sync colliders before swept rays & solid collision resolution
+  sync_colliders()
+
+  // Advance and sweep laser bolts with exact ignore_collider
+  let mut active_bolts: u32 = u32(0)
+  for k in 0..64 {
+    if Bolts.alive[k] == u32(0) {
+      continue
+    }
+    let ox = Bolts.pos_x[k]
+    let oy = Bolts.pos_y[k]
+    let oz = Bolts.pos_z[k]
+    let dx = Bolts.vel_x[k] * dt
+    let dy = Bolts.vel_y[k] * dt
+    let dz = Bolts.vel_z[k] * dt
+
+    let hit_col = raycast_collider_hit(
+      ox,
+      oy,
+      oz,
+      dx,
+      dy,
+      dz,
+      1.0,
+      u32(3),
+      Bolts.ignore_collider[k]
+    )
+    if hit_col >= 0 {
+      let target_owner = RayHit.owner_idx[0]
+      let owner_b = Bolts.owner_bot[k]
+      if target_owner >= 0 and target_owner < 2 {
+        if Bots.state[target_owner] == BotState.Active {
+          let dmg = Bolts.damage[k]
+          Bots.hp[target_owner] = max(Bots.hp[target_owner] - dmg, 0.0)
+          ArenaState.hits_landed[0] = wrapping_add(ArenaState.hits_landed[0], u32(1))
+          if owner_b == 0 {
+            ArenaMatch.damage_dealt[0] = ArenaMatch.damage_dealt[0] + dmg
+            ArenaMatch.score[0] = ArenaMatch.score[0] + dmg
+          } else if target_owner == 0 {
+            ArenaMatch.damage_taken[0] = ArenaMatch.damage_taken[0] + dmg
+          }
+          if Bots.hp[target_owner] <= 0.0 {
+            Bots.state[target_owner] = BotState.Destroyed
+            Bots.vel_x[target_owner] = 0.0
+            Bots.vel_z[target_owner] = 0.0
+          }
+        }
+      }
+      push_vfx(
+        u32(1),
+        RayHit.px[0],
+        RayHit.py[0],
+        RayHit.pz[0],
+        RayHit.nx[0] * 4.0,
+        2.0,
+        RayHit.nz[0] * 4.0,
+        0.8,
+        u32(4281597951)
+      )
+      Bolts.alive[k] = u32(0)
+      Bolts.ttl[k] = 0.0
+      continue
+    }
+
+    let nx = ox + dx
+    let ny = oy + dy
+    let nz = oz + dz
+    let next_ttl = Bolts.ttl[k] - dt
+    let radial = sqrt(nx * nx + nz * nz)
+    if next_ttl <= 0.0 or radial > ArenaState.arena_radius[0] + 2.0 {
+      Bolts.alive[k] = u32(0)
+      Bolts.ttl[k] = 0.0
+    } else {
+      Bolts.pos_x[k] = nx
+      Bolts.pos_y[k] = ny
+      Bolts.pos_z[k] = nz
+      Bolts.ttl[k] = next_ttl
+      active_bolts = wrapping_add(active_bolts, u32(1))
+    }
+  }
+  Bolts.len = active_bolts
+
+  // Solid collision detection & deterministic separation
+  sync_colliders()
+  let _solid_contacts = resolve_solid_collisions()
+  let _bound_contacts = emit_circle_bounds_contacts(0.0, 0.0, ArenaState.arena_radius[0])
+  let mut c_count = i32(Contacts.len)
+  if c_count > 512 {
+    c_count = 512
+  }
+  for c in 0..c_count {
+    let a = Contacts.a_idx[c]
+    let b = Contacts.b_idx[c]
+    let nx = Contacts.nx[c]
+    let nz = Contacts.nz[c]
+    let pen = Contacts.penetration[c]
+    let kind = Contacts.kind[c]
+
+    if a >= 0 and a < 2 and Bots.state[a] == BotState.Active {
+      let mut push_scale: f32 = 1.0
+      if kind == u32(1) {
+        push_scale = 0.5
+      }
+      Bots.pos_x[a] = Bots.pos_x[a] + nx * pen * push_scale
+      Bots.pos_z[a] = Bots.pos_z[a] + nz * pen * push_scale
+      let vn = Bots.vel_x[a] * nx + Bots.vel_z[a] * nz
+      if vn < 0.0 {
+        Bots.vel_x[a] = Bots.vel_x[a] - nx * vn * 1.2
+        Bots.vel_z[a] = Bots.vel_z[a] - nz * vn * 1.2
+      }
+    }
+    if kind == u32(1) and b >= 0 and b < 2 and Bots.state[b] == BotState.Active {
+      Bots.pos_x[b] = Bots.pos_x[b] - nx * pen * 0.5
+      Bots.pos_z[b] = Bots.pos_z[b] - nz * pen * 0.5
+      let vn_b = Bots.vel_x[b] * (-nx) + Bots.vel_z[b] * (-nz)
+      if vn_b < 0.0 {
+        Bots.vel_x[b] = Bots.vel_x[b] + nx * vn_b * 1.2
+        Bots.vel_z[b] = Bots.vel_z[b] + nz * vn_b * 1.2
+      }
+    }
+  }
+
+  // Update local match telemetry
+  ArenaMatch.tick[0] = next_tick
+  let alive0 = Bots.state[0] == BotState.Active
+  let alive1 = Bots.state[1] == BotState.Active
+  if not alive0 and not alive1 {
+    ArenaMatch.done[0] = u32(1)
+    ArenaMatch.outcome[0] = u32(3)
+    ArenaMatch.winner_team[0] = u32(0)
+  } else if not alive1 {
+    ArenaMatch.done[0] = u32(1)
+    ArenaMatch.outcome[0] = u32(1)
+    ArenaMatch.winner_team[0] = u32(1)
+  } else if not alive0 {
+    ArenaMatch.done[0] = u32(1)
+    ArenaMatch.outcome[0] = u32(2)
+    ArenaMatch.winner_team[0] = u32(2)
+  } else {
+    ArenaMatch.progress[0] = clamp((100.0 - Bots.hp[1]) / 100.0, 0.0, 1.0)
+  }
+
+  sync_colliders()
+  sync_transforms()
+  emit_arena_debug_draws()
+}

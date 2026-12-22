@@ -1,0 +1,213 @@
+// Pure .hull -> WGSL 3D render shader for fixture-arena (zero hand-written .wgsl).
+// Renders procedural instanced cubes for floor slab, hover bots, pillars, and laser bolts.
+
+use "./arena.hull"
+use "../../core/render/cull.hull"
+
+uniform hull ArenaUniforms[1] {
+  view_proj: Mat4
+  cam_pos: Vec3
+  time: f32
+  flags0: Vec4
+}
+
+@varying struct ArenaVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) wp: Vec3
+  @location(1) normal: Vec3
+  @location(2) color: Vec4
+  @location(3) is_floor: f32
+}
+
+@vertex fn vs_arena(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: ArenaUniforms,
+  t: Transforms,
+  vis: CullVisible,
+) -> ArenaVsOut {
+  let idx = vis.indices[ii & u32(2047)] & u32(2047)
+  let face = vi / u32(6)
+  let corner = vi % u32(6)
+
+  // Two CCW triangles per cube face: (0,1,2) and (0,2,3)
+  let mut qu: f32 = -0.5
+  let mut qv: f32 = -0.5
+  if corner == u32(1) {
+    qu = 0.5
+    qv = -0.5
+  } else if corner == u32(2) or corner == u32(4) {
+    qu = 0.5
+    qv = 0.5
+  } else if corner == u32(5) {
+    qu = -0.5
+    qv = 0.5
+  }
+
+  // Outward normal + right-handed tangent/bitangent per face (cross(T, B) == N)
+  let mut ln = Vec3(0.0, 0.0, -1.0)
+  let mut lt = Vec3(-1.0, 0.0, 0.0)
+  let mut lb = Vec3(0.0, 1.0, 0.0)
+  if face == u32(0) {
+    ln = Vec3(1.0, 0.0, 0.0)
+    lt = Vec3(0.0, 0.0, -1.0)
+    lb = Vec3(0.0, 1.0, 0.0)
+  } else if face == u32(1) {
+    ln = Vec3(-1.0, 0.0, 0.0)
+    lt = Vec3(0.0, 0.0, 1.0)
+    lb = Vec3(0.0, 1.0, 0.0)
+  } else if face == u32(2) {
+    ln = Vec3(0.0, 1.0, 0.0)
+    lt = Vec3(1.0, 0.0, 0.0)
+    lb = Vec3(0.0, 0.0, -1.0)
+  } else if face == u32(3) {
+    ln = Vec3(0.0, -1.0, 0.0)
+    lt = Vec3(1.0, 0.0, 0.0)
+    lb = Vec3(0.0, 0.0, 1.0)
+  } else if face == u32(4) {
+    ln = Vec3(0.0, 0.0, 1.0)
+    lt = Vec3(1.0, 0.0, 0.0)
+    lb = Vec3(0.0, 1.0, 0.0)
+  }
+
+  let lp = ln * 0.5 + lt * qu + lb * qv
+
+  let fl = t.flags[idx]
+  let sc = t.scale[idx]
+  let mut sx: f32 = 0.0
+  let mut sy: f32 = 0.0
+  let mut sz: f32 = 0.0
+  let mut col = Vec4(0.0, 0.0, 0.0, 1.0)
+  let mut is_floor: f32 = 0.0
+
+  if fl == u32(1) {
+    // Wide flat arena floor slab
+    sx = 56.0
+    sy = 0.4
+    sz = 56.0
+    col = Vec4(0.14, 0.17, 0.22, 1.0)
+    is_floor = 1.0
+  } else if fl == u32(2) {
+    // Bot 0: vibrant cyan hover cube
+    sx = 2.2 * sc
+    sy = 2.2 * sc
+    sz = 2.2 * sc
+    col = Vec4(0.08, 0.86, 0.96, 1.0)
+  } else if fl == u32(3) {
+    // Bot 1: vibrant orange hover cube
+    sx = 2.2 * sc
+    sy = 2.2 * sc
+    sz = 2.2 * sc
+    col = Vec4(0.98, 0.44, 0.12, 1.0)
+  } else if fl == u32(4) {
+    // Static arena pillar: slate gray
+    sx = 2.8 * sc
+    sy = 5.0 * sc
+    sz = 2.8 * sc
+    col = Vec4(0.45, 0.50, 0.58, 1.0)
+  } else if fl == u32(5) {
+    // Fast laser bolt: bright amber
+    sx = 0.38 * sc
+    sy = 0.38 * sc
+    sz = 2.2 * sc
+    col = Vec4(1.0, 0.84, 0.18, 1.0)
+  }
+
+  let scaled_x = lp.x * sx
+  let scaled_y = lp.y * sy
+  let scaled_z = lp.z * sz
+
+  let alpha = clamp(u.flags0.y, 0.0, 1.0)
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let prev_yaw = t.prev_yaw[idx]
+  let raw_dyaw = t.yaw[idx] - prev_yaw
+  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
+  let yaw = prev_yaw + wrapped_dyaw * alpha
+  let cy = cos(yaw)
+  let syaw = sin(yaw)
+
+  let px = mix(t.prev_pos_x[idx], t.pos_x[idx], alpha)
+  let py = mix(t.prev_pos_y[idx], t.pos_y[idx], alpha)
+  let pz = mix(t.prev_pos_z[idx], t.pos_z[idx], alpha)
+
+  let wx = px + scaled_x * cy + scaled_z * syaw
+  let wy = py + scaled_y
+  let wz = pz - scaled_x * syaw + scaled_z * cy
+
+  let wnx = ln.x * cy + ln.z * syaw
+  let wny = ln.y
+  let wnz = -ln.x * syaw + ln.z * cy
+
+  let wp = Vec3(wx, wy, wz)
+  let cp = u.view_proj * Vec4(wp, 1.0)
+  return ArenaVsOut(cp, wp, normalize(Vec3(wnx, wny, wnz)), col, is_floor)
+}
+
+@fragment fn fs_arena(fin: ArenaVsOut, u: ArenaUniforms) -> Vec4 {
+  // Compute screen-space derivatives unconditionally for WGSL derivative uniformity
+  let minor_x = fin.wp.x * 0.5
+  let minor_z = fin.wp.z * 0.5
+  let fw_mx = max(fwidth(minor_x), 0.0005)
+  let fw_mz = max(fwidth(minor_z), 0.0005)
+  let gx = abs(fract(minor_x - 0.5) - 0.5) / fw_mx
+  let gz = abs(fract(minor_z - 0.5) - 0.5) / fw_mz
+  let minor_grid = 1.0 - min(min(gx, gz), 1.0)
+
+  let major_x = fin.wp.x * 0.125
+  let major_z = fin.wp.z * 0.125
+  let fw_bx = max(fwidth(major_x), 0.0005)
+  let fw_bz = max(fwidth(major_z), 0.0005)
+  let bx = abs(fract(major_x - 0.5) - 0.5) / fw_bx
+  let bz = abs(fract(major_z - 0.5) - 0.5) / fw_bz
+  let major_grid = 1.0 - min(min(bx, bz), 1.0)
+
+  let radial = length(Vec2(fin.wp.x, fin.wp.z))
+  let ring_w = max(fwidth(radial), 0.04)
+  let ring_mask = 1.0 - smoothstep(0.18, 0.18 + ring_w * 2.0, abs(radial - 26.0))
+  let floor_mask = step(0.5, fin.is_floor)
+
+  let minor_tint = Vec3(0.24, 0.30, 0.40)
+  let major_tint = Vec3(0.38, 0.48, 0.62)
+  let ring_tint = Vec3(0.95, 0.68, 0.22)
+  let mut albedo = fin.color.rgb
+  let floor_grid = mix(albedo, minor_tint, minor_grid * 0.42)
+  let floor_major = mix(floor_grid, major_tint, major_grid * 0.68)
+  let floor_final = mix(floor_major, ring_tint, ring_mask * 0.85)
+  albedo = mix(albedo, floor_final, floor_mask)
+
+  // Directional sun + hemisphere ambient + Fresnel rim
+  let n = normalize(fin.normal)
+  let v = normalize(u.cam_pos - fin.wp)
+  let sun_dir = normalize(Vec3(0.45, 0.82, -0.35))
+  let ndl = max(dot(n, sun_dir), 0.0)
+  let h = normalize(sun_dir + v)
+  let ndh = max(dot(n, h), 0.0)
+  let spec = pow(ndh, 32.0) * (1.0 - floor_mask * 0.75) * 0.45
+
+  let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0)
+  let ambient = mix(Vec3(0.10, 0.12, 0.16), Vec3(0.32, 0.38, 0.48), hemi_t)
+  let sun_col = Vec3(1.0, 0.96, 0.90)
+
+  let ndv = clamp(dot(n, v), 0.0, 1.0)
+  let rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0) * (1.0 - floor_mask) * 0.45
+  let pulse = 0.92 + 0.08 * sin(u.time * 4.0)
+
+  let lit_raw = albedo * (ambient + sun_col * ndl * 0.92) + Vec3(spec) + albedo * rim * pulse
+
+  // Subtle distance fog
+  let dist = distance(u.cam_pos, fin.wp)
+  let fog_t = smoothstep(38.0, 105.0, dist)
+  let fog_col = Vec3(0.08, 0.10, 0.15)
+  let fogged = mix(lit_raw, fog_col, fog_t)
+
+  // Optional linear -> sRGB encode when flags0.x > 0.5
+  let inv_gamma: f32 = 0.45454545
+  let srgb = Vec3(
+    pow(clamp(fogged.x, 0.0, 1.0), inv_gamma),
+    pow(clamp(fogged.y, 0.0, 1.0), inv_gamma),
+    pow(clamp(fogged.z, 0.0, 1.0), inv_gamma)
+  )
+  let out_rgb = mix(fogged, srgb, step(0.5, u.flags0.x))
+  return Vec4(out_rgb, fin.color.a)
+}

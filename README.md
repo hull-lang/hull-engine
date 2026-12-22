@@ -1,0 +1,120 @@
+# `@hull-lang/engine`
+
+> [!WARNING]
+> **Early beta — very unstable.** `@hull-lang/engine` is under active development. Slab layouts, presets, and TypeScript APIs may change without notice.
+
+**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)**. It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
+
+Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
+
+## Why `@hull-lang/engine`?
+
+1. **One canonical SoA slab across CPU, GPU, and netcode.** `Clock`, `Input`, `Camera`, `Transforms`, `Colliders`, `Contacts`, and ephemeral event rings live in flat Wasm linear memory (`core/slab.hull`). Snapshots, rollbacks, hot-module reloads, and GPU uploads read the same byte layout with zero serialization boilerplate.
+2. **Drop-in systems that bend without forks.** Start with one-call presets—`clear_day` to `space` skies, `calm` to `storm` oceans, GPU particles with optional kill planes, and 2D/isometric/3D/FPS/TPS cameras—then override any parameter per frame or compose your own `.hull` shaders over the engine's `@shared fn` math.
+3. **Glass-box debugging built for agents.** Inspect any table row, mutate live state, fork parallel timelines, and diff exact memory cells from the terminal (`bun core/host/inspect.ts`) without attaching a browser debugger.
+4. **Compiler-enforced architecture.** `.config.hull` (`[layers]`) and `tsc -b` project references enforce a strict acyclic graph (`core -> parts -> game`) so game logic never leaks back into reusable engine code.
+
+## Start Building With an Agent
+
+Install the Hull CLI and portable skills once:
+
+```sh
+curl -fsSL https://hull-lang.org/install.sh | sh
+npx skills add hull-lang/skills
+```
+
+Then copy-paste any prompt below into your coding agent to get a playable WebGPU game running fast:
+
+> **Sunny Island Explorer (3D Water + Buoyancy + Particles)**
+> *"Create a 3D island boat/kayak game using Hull and `@hull-lang/engine`. Use `core/slab.hull` + `core/physics.hull` for rotated OBB docks and rocks, `parts/atmosphere/sky.ts` (`clear_day`), `parts/water/ocean.ts` (`calm`) + `buoyancy.hull` for floating physics, `parts/particles` for wakes and underwater bubbles (`killY: null`), and a `third_person` `CameraRig`. Verify with `hull check --budget`, `hull run --rollback-check`, and headless Dawn capture."*
+
+> **Isometric Action Dungeon (Ortho Camera + OBB Collisions)**
+> *"Build a fast isometric action arena with Hull and `@hull-lang/engine`. Use `core/slab.hull` + `core/physics.hull` for multi-height OBB walls and 3D raycast line-of-sight, `CameraRig` (`kind: "isometric"`), `screenToWorldRayInto` for cursor aiming, `createGpuFrustumCuller` for batched instancing, and `createDebugLinePass` for live hitbox toggles. Keep all shaders in `.hull?render`."*
+
+> **2D Physics Arcade (Ortho2D + GPU VFX)**
+> *"Build a 120 Hz 2D physics arcade game with Hull and `@hull-lang/engine`. Use `CameraRig` (`kind: "ortho2d"`), `core/physics.hull` for sphere/OBB collisions, `createGpuParticlePool` + `createParticleRenderPass` (`blendMode: "additive"`) for sparks and trails, `KeyboardState` + `createFixedStepAccumulator({ hz: 60 })`, and verify zero GPU leaks."*
+
+> **Self-Play Bot Arena (Wasm SIMD128 Micro-NN + Rollback)**
+> *"Build a deterministic 1v1 bot arena with Hull and `@hull-lang/engine`. Write observations into `parts/nn/rl_slab.hull` (`AgentObs[32]`, `Episode[1]`), drive bots with `createWasmMlpRunner` (`parts/nn/mlp_infer.hull`), add `SnapshotRing` rollback support, and verify bit-exact replay with `hull run --rollback-check` and `core/host/inspect.ts fork`."*
+
+## Architecture at a Glance
+
+```text
+core/                 Minimal, domain-neutral primitives (depends only on core)
+├── slab.hull         Canonical SoA tables: Clock, Input, Camera, Transforms, Colliders, Contacts, events
+├── physics.hull      3D OBB raycasts, sphere overlaps, 3D solid collisions, clearance, opt-in circle bounds
+├── render/           5-mode CameraRig, 3-pass GPU frustum culler, MSAA targets, debug lines, pass timer, projection
+├── host/             SlabRuntime (snapshot/fork/safeStep/diff), fixed-step loop, input devices, audio, capture, inspect CLI
+└── mesh/             Zero-dep GLB 2.0 parser and vertex-pulling MegaBuf codec
+
+parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
+├── atmosphere/       Procedural sky pass (clear_day | overcast | storm | night | space) + @shared fog/tonemap
+├── water/            4-wave @shared surface, 4-point buoyancy, drop-in ocean pass (calm | swell | storm)
+├── particles/        GPU compute particle pool (configurable killY) + default billboard/streak renderer
+├── nn/               Wasm SIMD128 64->64->6 MLP (18.2 KB weights), quantization, RL AgentObs/Episode tables
+└── net/              Zero-alloc SnapshotRing and RTT/jitter clock-slew NetTimingController
+
+games/                Verification proof games (depends on core [+ parts])
+├── fixture-arena/    Minimal core-only proof game (physics, culling, fixed-step, keyboard, Dawn readback)
+└── sunny-cove/       Full core + parts proof game (clear_day sky, calm ocean, underwater bubbles, NN buoy, 3D OBB)
+```
+
+## Documentation
+
+Read the system guides before extending or consuming `@hull-lang/engine`:
+
+| Guide | Covers |
+| :--- | :--- |
+| **[Architecture & Layer Rules](docs/architecture.md)** | `core -> parts -> game` DAG, `.config.hull` `[layers]`, package exports, determinism, zero-WGSL rule |
+| **[Slab & 3D Physics](docs/slab-and-physics.md)** | `core/slab.hull` table schemas, `core/physics.hull` raycasts, 3D sphere/OBB/capsule collisions, clearance |
+| **[Camera, Culling & Rendering](docs/camera-and-rendering.md)** | 5-mode `CameraRig`, `screenToWorldRayInto`, 3-pass GPU culler, MSAA targets, debug lines, GLB/MegaBuf |
+| **[Optional Parts](docs/parts.md)** | `createSkyPass`, `createOceanPass`, `WaveParams`/`BuoyancyParams`, GPU particles, Wasm SIMD MLP, netcode |
+| **[Host Runtime & Verification](docs/host-and-testing.md)** | `SlabRuntime`, `inspect.ts` CLI, fixed-step/input/audio/capture, rollback checks, Dawn & Naga gates |
+
+## Quickstart
+
+### 1. Import `.hull` and `.ts` modules in your game
+
+`@hull-lang/vite` resolves both `.hull` and `.ts` subpaths directly from `@hull-lang/engine`:
+
+```hull
+use "@hull-lang/engine/core/slab.hull"
+use "@hull-lang/engine/core/physics.hull"
+use "@hull-lang/engine/parts/water/buoyancy.hull"
+```
+
+```ts
+import { computeCameraViewProj, cameraRigFromSlab } from "@hull-lang/engine/core/render/camera";
+import { createSkyPass } from "@hull-lang/engine/parts/atmosphere/sky";
+import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
+```
+
+Declare your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation:
+
+```hull
+config {
+  strict: true
+  layers {
+    layer my_game { dir: "src", allow: ["self", "@hull-lang/engine/core", "@hull-lang/engine/parts"] }
+  }
+}
+```
+
+### 2. Develop and verify this repository
+
+```sh
+bun install
+bun run test:all      # Builds Wasm, generates .d.ts, runs hull check --budget, tsc -b, unit + Dawn GPU tests, Vite build, smoke
+bun run dev           # Starts Vite dev server for local proof games
+```
+
+Inspect a compiled module directly from the CLI:
+
+```sh
+bun run inspect -- look --module=dist/sunny-cove/program.js --reset="reset_cove(42,0.0166667)" --ticks=10
+bun run inspect -- fork --module=dist/fixture-arena/program.js --reset="reset_arena(7,0.0166667)" --ticks=30 --set Bots.0.vel_x=12
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

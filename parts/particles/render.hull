@@ -1,0 +1,112 @@
+// Default drop-in GPU particle billboard & velocity-aligned streak renderer (`render.wgsl`).
+// Binds `VfxParticles` directly from `pool.hull` with zero duplicated layout or hand-written WGSL.
+
+use "./pool.hull"
+
+uniform hull ParticleRenderUniforms[1] {
+  // xyz: unit camera right, w: encode_srgb (0/1)
+  cam_right: Vec4
+  // xyz: unit camera up, w: exposure (default 1.0)
+  cam_up: Vec4
+  // rgb: cool/default particle tint, w: edge softness (0..1)
+  tint_cool: Vec4
+  // rgb: heated/glow particle tint when life.z > 0, w: pad
+  tint_warm: Vec4
+  view_proj: Mat4
+}
+
+@varying
+struct ParticleVsOut {
+  @builtin(position) clip_pos: Vec4
+  // xy: radius-normalized capsule coords, z: half_len / radius (0 = round disc), w: shade01
+  @location(0) local_info: Vec4
+  // x: age01, y: heat, z: opacity, w: style
+  @location(1) state: Vec4
+}
+
+@vertex
+fn vs_particles(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: ParticleRenderUniforms,
+  p: VfxParticles,
+) -> ParticleVsOut {
+  let idx = ii & u32(4095)
+  let alive = p.kinematics[idx].w
+  let age_sec = p.look[idx].z
+  let opacity = p.life[idx].w
+  if alive <= 0.5 or age_sec < 0.0 or opacity <= 0.001 {
+    return ParticleVsOut(Vec4(0.0, 0.0, 2.0, 1.0), Vec4(0.0), Vec4(0.0))
+  }
+
+  let is_right = vi == u32(1) or vi == u32(2) or vi == u32(4)
+  let is_top = vi == u32(2) or vi == u32(4) or vi == u32(5)
+  let cx = select(-1.0, 1.0, is_right)
+  let cy = select(-1.0, 1.0, is_top)
+
+  let pos = p.pos_radius[idx].xyz
+  let radius = max(p.pos_radius[idx].w, 0.001)
+  let cam_r = u.cam_right.xyz
+  let cam_u = u.cam_up.xyz
+  let view_dir = cross(cam_r, cam_u)
+  let base_pos = pos + view_dir * p.look[idx].w
+
+  let seg_len = p.axis_len[idx].w
+  let mut world_pos = base_pos + cam_r * (cx * radius) + cam_u * (cy * radius)
+  let mut uv_x = cx
+  let mut uv_y = cy
+  let mut half_ratio: f32 = 0.0
+
+  if seg_len > 0.0001 {
+    let axis = p.axis_len[idx].xyz
+    let side_raw = cross(axis, view_dir)
+    let side_len = length(side_raw)
+    if side_len > 0.001 {
+      let side = side_raw / max(side_len, 0.001)
+      let half_len = seg_len * 0.5
+      half_ratio = half_len / max(radius, 0.001)
+      world_pos = base_pos + side * (cx * radius) + axis * (cy * (half_len + radius))
+      uv_x = cx
+      uv_y = cy * (half_ratio + 1.0)
+    }
+  }
+
+  let clip_pos = u.view_proj * Vec4(world_pos.x, world_pos.y, world_pos.z, 1.0)
+  let age01 = clamp(p.life[idx].x, 0.0, 1.0)
+  let heat = clamp(p.life[idx].z, 0.0, 1.0)
+  let shade01 = clamp(p.look[idx].y, 0.0, 1.0)
+  let style = p.look[idx].x
+  return ParticleVsOut(clip_pos, Vec4(uv_x, uv_y, half_ratio, shade01), Vec4(age01, heat, opacity, style))
+}
+
+@fragment
+fn fs_particles(fin: ParticleVsOut, u: ParticleRenderUniforms) -> Vec4 {
+  let half_ratio = fin.local_info.z
+  let dy = max(abs(fin.local_info.y) - half_ratio, 0.0)
+  let dist = length(Vec2(fin.local_info.x, dy))
+  if dist >= 1.0 {
+    discard
+  }
+
+  let softness = clamp(u.tint_cool.w, 0.02, 0.98)
+  let mask = 1.0 - smoothstep(1.0 - softness, 1.0, dist)
+  let age01 = clamp(fin.state.x, 0.0, 1.0)
+  let alpha = clamp(mask * fin.state.z * (1.0 - age01), 0.0, 1.0)
+  if alpha <= 0.002 {
+    discard
+  }
+
+  let heat = clamp(fin.state.y, 0.0, 1.0)
+  let shade01 = clamp(fin.local_info.w, 0.0, 1.0)
+  let base_rgb = mix(u.tint_cool.xyz, u.tint_warm.xyz, heat)
+  let shaded = base_rgb * (1.0 - 0.72 * shade01)
+  let core = (1.0 - dist) * heat * 0.35
+  let exposure = max(u.cam_up.w, 0.0)
+  let lit = max((shaded + u.tint_warm.xyz * core) * exposure, Vec3(0.0))
+
+  let mut rgb = lit
+  if u.cam_right.w > 0.5 {
+    rgb = pow(clamp(lit, Vec3(0.0), Vec3(1.0)), Vec3(1.0 / 2.2))
+  }
+  return Vec4(rgb.x, rgb.y, rgb.z, alpha)
+}

@@ -1,0 +1,114 @@
+// Reusable GPU-accelerated cosmetic particle pool (`gpu hull` + `@compute`).
+// Zero CPU per-particle integration or full-buffer re-upload: host stages only
+// newly spawned ring slots and dispatches `step_particles` on the GPU.
+
+gpu hull VfxParticles[4096] {
+  // xyz: unit capsule axis, w: capsule length (0 = round billboard)
+  axis_len: [4096]Vec4
+  // x: gravity (+down / -buoyancy), y: inv_max_life (1/s), z: radius_growth (m/s), w: alive_flag (>0.5)
+  kinematics: [4096]Vec4
+  // x: age01 (0..1, <0 delayed), y: seed01 (0..1), z: heat, w: opacity
+  life: [4096]Vec4
+  // x: style id, y: shade01 (0..1), z: age_sec, w: depth_bias (m)
+  look: [4096]Vec4
+  // xyz: world position, w: radius (m)
+  pos_radius: [4096]Vec4
+  // xyz: world velocity (m/s), w: aerodynamic drag rate (1/s)
+  vel_drag: [4096]Vec4
+}
+
+uniform hull VfxStepUniforms[1] {
+  // x: active_capacity, y: kill_y_enabled (>0.5 enables kill_y), z: kill_y, w: wind_coupling_max (default 0.75)
+  counts: Vec4
+  // x: dt, y: wind_x, z: wind_z, w: wind_coupling_scale (default 0.35)
+  dt_env: Vec4
+}
+
+@compute(64)
+fn step_particles(i: u32, u: VfxStepUniforms, p: mut VfxParticles) {
+  if f32(i) >= u.counts.x {
+    return
+  }
+
+  let alive = p.kinematics[i].w
+  let inv_max_life = p.kinematics[i].y
+  if alive <= 0.5 or inv_max_life <= 0.0 {
+    return
+  }
+
+  let dt = u.dt_env.x
+  if dt <= 0.0 {
+    return
+  }
+
+  let px = p.pos_radius[i].x
+  let py = p.pos_radius[i].y
+  let pz = p.pos_radius[i].z
+  let radius = p.pos_radius[i].w
+
+  let age_sec = p.look[i].z + dt
+  let age01 = age_sec * inv_max_life
+
+  // Kill expired particles or those below the optional kill_y plane.
+  let below_kill = u.counts.y > 0.5 and py < u.counts.z
+  if age01 >= 1.0 or below_kill {
+    p.life[i].x = 1.0
+    p.life[i].z = 0.0
+    p.life[i].w = 0.0
+    p.look[i].z = age_sec
+    p.kinematics[i].y = 0.0
+    p.kinematics[i].w = 0.0
+    return
+  }
+
+  // Delayed-start particles count down without moving or growing yet.
+  if age_sec < 0.0 {
+    p.life[i].x = age01
+    p.look[i].z = age_sec
+    return
+  }
+
+  let drag = max(p.vel_drag[i].w, 0.0)
+  let damp = 1.0 - exp(-drag * dt)
+  let mut wind_share: f32 = 0.0
+  if drag > 0.0 {
+    wind_share = clamp(drag * u.dt_env.w, 0.0, u.counts.w)
+  }
+
+  let gravity = p.kinematics[i].x
+  let r_growth = p.kinematics[i].z
+  let vx0 = p.vel_drag[i].x
+  let vy0 = p.vel_drag[i].y
+  let vz0 = p.vel_drag[i].z
+
+  let vx = vx0 + (u.dt_env.y * wind_share - vx0) * damp
+  let vy = vy0 - vy0 * damp - gravity * dt
+  let vz = vz0 + (u.dt_env.z * wind_share - vz0) * damp
+
+  let nx = px + vx * dt
+  let ny = py + vy * dt
+  let nz = pz + vz * dt
+  let nr = max(0.001, radius + r_growth * dt)
+
+  // Align moving streak capsules along velocity while preserving fixed-axis capsules.
+  let seg_len = p.axis_len[i].w
+  let speed_sq = vx * vx + vy * vy + vz * vz
+  if seg_len > 0.0 and speed_sq > 0.0001 {
+    let inv_speed = 1.0 / sqrt(max(speed_sq, 0.0001))
+    p.axis_len[i].x = vx * inv_speed
+    p.axis_len[i].y = vy * inv_speed
+    p.axis_len[i].z = vz * inv_speed
+  }
+
+  p.pos_radius[i].x = nx
+  p.pos_radius[i].y = ny
+  p.pos_radius[i].z = nz
+  p.pos_radius[i].w = nr
+
+  p.life[i].x = clamp(age01, 0.0, 1.0)
+  p.look[i].z = age_sec
+
+  p.vel_drag[i].x = vx
+  p.vel_drag[i].y = vy
+  p.vel_drag[i].z = vz
+}

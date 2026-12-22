@@ -1,0 +1,109 @@
+# Host Runtime, Inspector CLI & Verification
+
+`core/host/` supplies the zero-framework host primitives for running, stepping, recording, and inspecting any compiled Hull simulation in browsers, Bun/Node, or headless Dawn.
+
+## Glass-Box `SlabRuntime` (`core/host/runtime.ts`)
+
+`SlabRuntime` wraps any compiled `.hull?wasm` module with deterministic snapshotting, live schema migration, instant timeline forking, trap-safe stepping, and structured cell diffing:
+
+```ts
+import * as simMod from "./game.hull?wasm";
+import { createSlabRuntime } from "@hull-lang/engine/core/host/runtime";
+
+const rt = createSlabRuntime(simMod);
+rt.program.actions.reset_game(42, 1 / 60);
+
+// Pre-tick snapshot guard: rolls back linear memory automatically on Wasm traps
+const res = rt.safeStep((prog) => prog.actions.step_tick(), "step_tick");
+if (!res.ok) console.error(res.trap.func, res.trap.tick, res.trap.message);
+
+// Fork into an isolated Wasm instance, mutate one cell, step both, and diff
+const branch = rt.fork();
+branch.writeCell("Transforms", "pos_x", 0, 25.0);
+rt.program.actions.step_tick();
+branch.program.actions.step_tick();
+const diffs = rt.diffWith(branch.snapshot());
+
+branch.dispose();
+rt.dispose();
+```
+
+Key methods: `snapshot()`, `snapshotInto(dst)`, `restore(snap, fromLayout?)`, `fork()`, `safeStep(fn, label?)`, `readTick()`, `readCell(table, col, row)`, `writeCell(table, col, row, value)`, `inspectTable(name, limit?)`, `inspectAllTables(limit?)`, `diffWith(otherSnap, opts?)`, `dispose()`.
+
+## Fixed-Step Loop, Input, Audio & Capture
+
+### `core/host/fixed_step.ts`
+`createFixedStepAccumulator({ hz, maxSubsteps = 4 })` runs deterministic fixed-dt steps with spiral-of-death clamping and returns `getAlpha()` in `[0, 1]` for interpolating `Transforms.prev_* -> Transforms.*`.
+
+### `core/host/input_devices.ts`
+- **`KeyboardState`**: Tracks held and edge-triggered (`consumePressed`) keys, builds signed `axis(negCodes, posCodes)` values, and automatically clears all latched keys on `window.blur` and `document.visibilitychange` (hidden).
+- **`PointerTracker`**: Tracks multi-pointer coordinates relative to a target element with pointer capture and automatic full reset on `pointercancel`, `lostpointercapture`, `blur`, and hidden visibility.
+
+### `core/host/audio_context.ts`
+`createCoreAudioContext({ masterGain?, noiseSeconds?, noiseSeed? })` lazily creates and unlocks a Web Audio `AudioContext` on user gesture with a deterministic shared white-noise buffer. Acts as a silent no-op in headless Node/Bun/Dawn.
+
+### `core/host/capture.ts`
+- **`RollingCommandTape(capacity = 360)`**: Zero-alloc ring buffer recording `(tick, slot, axisX, axisY, aimYaw, buttons)`.
+- **`encodeBytesBase64` / `decodeBytesBase64`**: Deterministic slab encoding for `CaptureEnvelope` (v2).
+- **`saveCapture(envelope, { endpoint?, prefix? })`**: Posts to dev middleware, falls back to browser download, or returns `{ ok: false, channel: "none" }` in headless runtimes without silently faking success.
+
+## Terminal Glass-Box CLI (`core/host/inspect.ts`)
+
+Every agent and developer can inspect, edit, step, fork, and diff any compiled Hull module without opening a browser. Both `look`, `edit`, `step`, and `fork` fail closed unless you pass `--reset=<action(args)>` or `--snap=<file>`.
+
+```sh
+# Inspect tables after stepping 10 ticks
+bun core/host/inspect.ts look \
+  --module=dist/sunny-cove/program.js \
+  --reset="reset_cove(42,0.0166667)" \
+  --ticks=10 --table=Clock --table=Transforms --json
+
+# Mutate a cell and save a binary slab snapshot
+bun core/host/inspect.ts edit \
+  --module=dist/fixture-arena/program.js \
+  --reset="reset_arena(1,0.0166667)" \
+  --set Transforms.0.pos_x=15.5 --out=snap.bin
+
+# Step from a saved snapshot with injected inputs
+bun core/host/inspect.ts step \
+  --module=dist/fixture-arena/program.js \
+  --snap=snap.bin --ticks=60 --input=0:1:0:0:0 --out=after.bin
+
+# Fork a timeline, mutate state, step both, and print only changed cells
+bun core/host/inspect.ts fork \
+  --module=dist/fixture-arena/program.js \
+  --reset="reset_arena(1,0.0166667)" \
+  --ticks=30 --set Bots.0.vel_x=12 --json
+
+# Diff two binary snapshots
+bun core/host/inspect.ts diff snap.bin after.bin --module=dist/fixture-arena/program.js
+```
+
+## Fail-Closed Verification Gates
+
+Run the full verification pipeline before landing any engine or game change:
+
+1. **Static proofs & layer boundaries (`<5 ms`)**:
+   ```sh
+   hull check --budget games/sunny-cove/cove.hull
+   hull check --wgsl parts/water/ocean.hull
+   ```
+2. **Determinism & reset hygiene (`hull run`)**:
+   ```sh
+   hull run games/sunny-cove/cove.hull \
+     --rollback-check="reset_cove(42,0.0166667):step_tick:60:16" \
+     --reset-leak-check="reset_cove(42,0.0166667):step_tick"
+   ```
+3. **TypeScript layer & declaration build**:
+   ```sh
+   bun run types && bun run typecheck
+   ```
+4. **Unit, external-resolution & headless Dawn GPU tests**:
+   ```sh
+   bun run test:unit
+   ```
+   Verifies 3D raycasts/OBBs, all 5 camera modes, GPU frustum culling clamp (`270 -> 256`) and double-encode guard, `killY: null` underwater particles, external `@hull-lang/engine/*` `.hull` resolution, and live Dawn rendering of `fixture-arena` + `sunny-cove` with `0/0/0` GPU leaks.
+5. **Production Vite bundle & module smoke**:
+   ```sh
+   bun run build && bun run smoke
+   ```

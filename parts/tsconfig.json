@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../dist/types/parts"
+  },
+  "references": [
+    { "path": "../core" }
+  ],
+  "include": [
+    "**/*.ts",
+    "../.hull-types/parts.d.ts"
+  ]
+}
