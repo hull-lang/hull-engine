@@ -90,6 +90,18 @@ export class SlabRuntime<TProg extends HullProgramBase = HullProgramBase> {
     return child;
   }
 
+  /** Clones exact linear memory into a brand-new, independent live Wasm instance (browser-safe via streaming Wasm). */
+  async forkAsync(): Promise<SlabRuntime<TProg>> {
+    this.assertAlive();
+    const prog = await instantiateHullProgram(this.module);
+    const child = new SlabRuntime<TProg>(this.module, prog);
+    const total = this.layout.totalBytes;
+    const src = new Uint8Array(this.program.memory.buffer, 0, total);
+    const dst = new Uint8Array(child.program.memory.buffer, 0, total);
+    dst.set(src, 0);
+    return child;
+  }
+
   /** Reads Clock.tick[0] if present, else 0. */
   readTick(): number {
     if (this.program.disposed) return 0;
@@ -250,9 +262,29 @@ export class SlabRuntime<TProg extends HullProgramBase = HullProgramBase> {
   }
 }
 
+/** Instantiates a Hull Wasm module via `createProgramStreaming()` in Vite browser bundles, or `createProgram()` headlessly. */
+export async function instantiateHullProgram<TProg extends HullProgramBase>(
+  mod: HullProgramModuleLike<TProg>,
+  memory?: WebAssembly.Memory,
+): Promise<TProg> {
+  const opts = memory !== undefined ? { memory } : undefined;
+  if (typeof mod.createProgramStreaming === "function" && typeof mod.wasmUrl === "string" && mod.wasmUrl.length > 0) {
+    return await mod.createProgramStreaming(mod.wasmUrl, opts);
+  }
+  return mod.createProgram(memory);
+}
+
 export function createSlabRuntime<TProg extends HullProgramBase>(
   mod: HullProgramModuleLike<TProg>,
   existingProgram?: TProg,
 ): SlabRuntime<TProg> {
   return new SlabRuntime<TProg>(mod, existingProgram);
+}
+
+/** Creates a SlabRuntime via `createProgramStreaming()` when bundled by `@hull-lang/vite` (or `createProgram()` headlessly). */
+export async function createSlabRuntimeAsync<TProg extends HullProgramBase>(
+  mod: HullProgramModuleLike<TProg>,
+): Promise<SlabRuntime<TProg>> {
+  const prog = await instantiateHullProgram(mod);
+  return new SlabRuntime<TProg>(mod, prog);
 }

@@ -3,6 +3,7 @@
 import { createGpuContext, type GpuContext } from "@hull-lang/sdk";
 import { createFixedStepAccumulator } from "../../../core/host/fixed_step";
 import { KeyboardState } from "../../../core/host/input_devices";
+import { instantiateHullProgram } from "../../../core/host/runtime";
 import * as coveMod from "../cove.hull?wasm";
 import { createCoveRenderer, type CoveRenderer } from "./render.ts";
 
@@ -24,7 +25,7 @@ export async function mountSunnyCove(
   opts: MountSunnyCoveOptions = {},
 ): Promise<MountedSunnyCove> {
   const gpu = await createGpuContext(canvas, opts.signal !== undefined ? { signal: opts.signal } : {});
-  const prog = coveMod.createProgram();
+  const prog = await instantiateHullProgram(coveMod);
   const accum = createFixedStepAccumulator({ hz: 60, maxSubsteps: 4 });
   prog.actions.reset_cove((opts.seed ?? 42) >>> 0, accum.fixedDt);
 
