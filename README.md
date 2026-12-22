@@ -7,6 +7,8 @@
 
 Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
 
+- **Flagship Example:** **[Helm & Hull](https://github.com/hull-lang/examples/tree/main/helm-and-hull)** ([Play Live](https://hull-lang.github.io/examples/helm-and-hull/)) — 3D stormy-seas naval combat (`1v1` & `4v4`) built externally on `@hull-lang/engine`, featuring 4-point wave buoyancy, GPU frustum culling, GPU compute particle VFX, and a Wasm SIMD128 micro-NN captain.
+
 ## Why `@hull-lang/engine`?
 
 1. **One canonical SoA slab across CPU, GPU, and netcode.** `Clock`, `Input`, `Camera`, `Transforms`, `Colliders`, `Contacts`, and ephemeral event rings live in flat Wasm linear memory (`core/slab.hull`). Snapshots, rollbacks, hot-module reloads, and GPU uploads read the same byte layout with zero serialization boilerplate.
