@@ -84,20 +84,22 @@ jobs:
 
           TGZ="${PWD}/dist-npm/hull-lang-engine-${EXPECTED_VERSION}.tgz"
           test -f "${TGZ}"
+          PKG_JSON=$(tar -xOzf "${TGZ}" package/package.json)
+          TAR_FILES=$(tar -tzf "${TGZ}")
 
-          if tar -xOzf "${TGZ}" package/package.json | grep -Eq '"(workspace:|file:)'; then
+          if grep -Eq '"(workspace:|file:)' <<< "${PKG_JSON}"; then
             echo "ERROR: ${TGZ} contains unresolved workspace: or file: dependency!" >&2
             exit 1
           fi
-          if tar -tzf "${TGZ}" | grep -Eq '(^|/)(\.env(\..*)?|\.npmrc|id_rsa|.*\.(pem|key))$'; then
+          if grep -Eq '(^|/)(\.env(\..*)?|\.npmrc|id_rsa|.*\.(pem|key))$' <<< "${TAR_FILES}"; then
             echo "ERROR: ${TGZ} contains forbidden secret/env file!" >&2
             exit 1
           fi
-          if ! tar -tzf "${TGZ}" | grep -Fq 'package/dist/types/core/host/runtime.d.ts'; then
+          if ! grep -Fq 'package/dist/types/core/host/runtime.d.ts' <<< "${TAR_FILES}"; then
             echo "ERROR: ${TGZ} missing compiled dist/types declarations!" >&2
             exit 1
           fi
-          if ! tar -tzf "${TGZ}" | grep -Fq 'package/core/slab.hull'; then
+          if ! grep -Fq 'package/core/slab.hull' <<< "${TAR_FILES}"; then
             echo "ERROR: ${TGZ} missing .hull source files!" >&2
             exit 1
           fi
