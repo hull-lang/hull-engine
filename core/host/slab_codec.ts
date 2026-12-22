@@ -44,7 +44,7 @@ export interface HullProgramModuleLike<TProg extends HullProgramBase = HullProgr
   readonly HULL_LAYOUT: RichHullLayout;
   readonly createProgram: (memory?: WebAssembly.Memory) => TProg;
   readonly createProgramStreaming?: (
-    url?: string,
+    url: string,
     opts?: { readonly memory?: WebAssembly.Memory },
   ) => Promise<TProg>;
   readonly wasmUrl?: string;
