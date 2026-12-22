@@ -1,8 +1,16 @@
 {
   "name": "@hull-lang/engine",
   "version": "0.2.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hull-lang/hull-engine.git"
+  },
+  "homepage": "https://github.com/hull-lang/hull-engine#readme",
   "files": [
     "core/",
     "parts/",
@@ -26,31 +34,30 @@
     }
   },
   "scripts": {
-    "dev": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite'",
-    "build": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 vite build'",
-    "build:arena": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" build games/fixture-arena/arena.hull --target=wasm --format=esm --out=dist/fixture-arena'",
-    "build:cove": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" build games/sunny-cove/cove.hull --target=wasm --format=esm --out=dist/sunny-cove'",
-    "build:mlp": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" build parts/nn/mlp_infer.hull --target=wasm --format=esm --out=dist/mlp'",
+    "dev": "node scripts/run-hull.mjs bunx vite",
+    "build": "node scripts/run-hull.mjs bunx vite build",
+    "build:arena": "node scripts/run-hull.mjs hull build games/fixture-arena/arena.hull --target=wasm --format=esm --out=dist/fixture-arena",
+    "build:cove": "node scripts/run-hull.mjs hull build games/sunny-cove/cove.hull --target=wasm --format=esm --out=dist/sunny-cove",
+    "build:mlp": "node scripts/run-hull.mjs hull build parts/nn/mlp_infer.hull --target=wasm --format=esm --out=dist/mlp",
     "build:wasm": "bun run build:arena && bun run build:cove && bun run build:mlp",
-    "types": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types . --src-dir=core --out=.hull-types/core.d.ts && HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types . --src-dir=parts --out=.hull-types/parts.d.ts && HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types . --src-dir=games/fixture-arena --out=.hull-types/fixture-arena.d.ts && HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite types . --src-dir=games/sunny-cove --out=.hull-types/sunny-cove.d.ts'",
-    "check:hull": "sh -c 'HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check --budget games/fixture-arena/arena.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check --budget games/sunny-cove/cove.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check core/render/cull.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check core/render/debug.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/atmosphere/sky.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/water/ocean.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/particles/pool.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/particles/render.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/nn/rl_slab.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check parts/nn/mlp_infer.hull && HULL_NO_DOWNLOAD=1 \"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" check games/fixture-arena/arena_render.hull'",
+    "types": "node scripts/run-hull.mjs bunx hull-vite types . --src-dir=core --out=.hull-types/core.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=parts --out=.hull-types/parts.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=games/fixture-arena --out=.hull-types/fixture-arena.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=games/sunny-cove --out=.hull-types/sunny-cove.d.ts",
+    "check:hull": "node scripts/run-hull.mjs hull check --budget games/fixture-arena/arena.hull && node scripts/run-hull.mjs hull check --budget games/sunny-cove/cove.hull && node scripts/run-hull.mjs hull check core/render/cull.hull && node scripts/run-hull.mjs hull check core/render/debug.hull && node scripts/run-hull.mjs hull check parts/atmosphere/sky.hull && node scripts/run-hull.mjs hull check parts/water/ocean.hull && node scripts/run-hull.mjs hull check parts/particles/pool.hull && node scripts/run-hull.mjs hull check parts/particles/render.hull && node scripts/run-hull.mjs hull check parts/nn/rl_slab.hull && node scripts/run-hull.mjs hull check parts/nn/mlp_infer.hull && node scripts/run-hull.mjs hull check games/fixture-arena/arena_render.hull",
     "typecheck": "bunx tsc -b --force",
-    "smoke": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bunx hull-vite smoke . --entry=/games/fixture-arena/src/main.ts --entry=/games/fixture-arena/arena.hull?wasm --entry=/games/fixture-arena/arena_render.hull?render --entry=/games/sunny-cove/cove.hull?wasm --entry=/games/sunny-cove/src/render.ts --entry=/core/render/cull.hull?compute --entry=/core/render/debug.hull?render --entry=/parts/water/ocean.hull?render --entry=/parts/atmosphere/sky.hull?render --entry=/parts/particles/pool.hull?compute --entry=/parts/particles/render.hull?render --entry=/parts/nn/mlp_infer.hull?wasm'",
+    "smoke": "node scripts/run-hull.mjs bunx hull-vite smoke . --entry=/games/fixture-arena/src/main.ts --entry=/games/fixture-arena/arena.hull?wasm --entry=/games/fixture-arena/arena_render.hull?render --entry=/games/sunny-cove/cove.hull?wasm --entry=/games/sunny-cove/src/render.ts --entry=/core/render/cull.hull?compute --entry=/core/render/debug.hull?render --entry=/parts/water/ocean.hull?render --entry=/parts/atmosphere/sky.hull?render --entry=/parts/particles/pool.hull?compute --entry=/parts/particles/render.hull?render --entry=/parts/nn/mlp_infer.hull?wasm",
     "inspect": "bun core/host/inspect.ts",
-    "test:unit": "sh -c 'HULL_BIN=\"${HULL_BIN:-$(pwd)/../hull/zig-out/bin/hull}\" HULL_NO_DOWNLOAD=1 bun test tests/'",
-    "test:all": "bun run build:wasm && bun run types && bun run check:hull && bun run typecheck && bun run test:unit && bun run build && bun run smoke"
+    "test:unit": "node scripts/run-hull.mjs bun test tests/",
+    "test:all": "bun run build:wasm && bun run types && bun run check:hull && bun run typecheck && bun run test:unit && bun run build && bun run smoke",
+    "release:check": "node scripts/release-version.mjs --check",
+    "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "file:../hull/js/hull-sdk"
+    "@hull-lang/sdk": "^0.6.0"
   },
   "devDependencies": {
-    "@hull-lang/vite": "file:../hull/js/hull-vite",
+    "@hull-lang/vite": "^0.6.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",
     "typescript": "^5.8.0",
     "vite": "^8.4.4"
-  },
-  "overrides": {
-    "@hull-lang/sdk": "file:../hull/js/hull-sdk"
   }
 }

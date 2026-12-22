@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify version & run full test suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag format
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: release tag must match vX.Y.Z[-pre] (got '${RELEASE_TAG}')" >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify release tag ref exists and commit is on origin/main
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "ERROR: tag ref refs/tags/${RELEASE_TAG} does not exist." >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "ERROR: release tag commit $(git rev-parse --short HEAD) is not an ancestor of origin/main." >&2
+            echo "Merge your release PR into main first, then tag main." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Verify package version matches release tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          node scripts/release-version.mjs --check "${RELEASE_TAG}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run full test, typecheck, build, and smoke suite
+        run: bun run test:all
+
+      - name: Pack npm tarball and verify hygiene
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          EXPECTED_VERSION="${RELEASE_TAG#v}"
+          rm -rf dist-npm
+          mkdir -p dist-npm
+          bun pm pack --destination dist-npm --quiet
+
+          TGZ="${PWD}/dist-npm/hull-lang-engine-${EXPECTED_VERSION}.tgz"
+          test -f "${TGZ}"
+
+          if tar -xOzf "${TGZ}" package/package.json | grep -Eq '"(workspace:|file:)'; then
+            echo "ERROR: ${TGZ} contains unresolved workspace: or file: dependency!" >&2
+            exit 1
+          fi
+          if tar -tzf "${TGZ}" | grep -Eq '(^|/)(\.env(\..*)?|\.npmrc|id_rsa|.*\.(pem|key))$'; then
+            echo "ERROR: ${TGZ} contains forbidden secret/env file!" >&2
+            exit 1
+          fi
+          if ! tar -tzf "${TGZ}" | grep -Fq 'package/dist/types/core/host/runtime.d.ts'; then
+            echo "ERROR: ${TGZ} missing compiled dist/types declarations!" >&2
+            exit 1
+          fi
+          if ! tar -tzf "${TGZ}" | grep -Fq 'package/core/slab.hull'; then
+            echo "ERROR: ${TGZ} missing .hull source files!" >&2
+            exit 1
+          fi
+          (cd dist-npm && sha256sum "hull-lang-engine-${EXPECTED_VERSION}.tgz" > SHA256SUMS.txt)
+          cat dist-npm/SHA256SUMS.txt
+
+      - name: Upload packed tarball artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-tarball
+          path: |
+            dist-npm/*.tgz
+            dist-npm/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag with history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Ensure GitHub Release does not already exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "ERROR: GitHub Release ${RELEASE_TAG} already exists; refusing to overwrite published release." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Download packed tarball artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-tarball
+          path: dist-npm
+
+      - name: Build deterministic release notes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          node scripts/build-release-notes.mjs \
+            --tag "${RELEASE_TAG}" \
+            --dist dist-npm \
+            --out dist-npm/RELEASE_NOTES.md
+          cat dist-npm/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          body_path: dist-npm/RELEASE_NOTES.md
+          prerelease: ${{ contains(github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: |
+            dist-npm/hull-lang-engine-*.tgz
+            dist-npm/SHA256SUMS.txt
+
+  publish-npm:
+    name: Publish @hull-lang/engine to npm
+    needs: release
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download packed tarball artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-tarball
+          path: dist-npm
+
+      - name: Verify tarball SHA-256 checksum
+        working-directory: dist-npm
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: Publish @hull-lang/engine
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          EXPECTED_VERSION="${RELEASE_TAG#v}"
+          TGZ="${PWD}/dist-npm/hull-lang-engine-${EXPECTED_VERSION}.tgz"
+          NPM_TAG="latest"
+          if [[ "${EXPECTED_VERSION}" == *-* ]]; then
+            NPM_TAG="next"
+          fi
+
+          if npm view "@hull-lang/engine@${EXPECTED_VERSION}" version >/dev/null 2>&1; then
+            echo "@hull-lang/engine@${EXPECTED_VERSION} is already published; skipping."
+          else
+            npm publish "${TGZ}" --access public --tag "${NPM_TAG}" --provenance
+          fi
