@@ -11,6 +11,7 @@ hull BuoyancyParams[1] {
   max_submersion: f32
   slam_crest_high: f32
   slam_crest_low: f32
+  slam_crest_scale: f32
   slam_vel_thresh: f32
   slope_force: f32
   stiffness: f32
@@ -54,6 +55,7 @@ fn init_buoyancy_defaults() {
   BuoyancyParams.max_submersion[0] = 2.5
   BuoyancyParams.slam_crest_low[0] = 0.22
   BuoyancyParams.slam_crest_high[0] = 0.42
+  BuoyancyParams.slam_crest_scale[0] = 1.15
   BuoyancyParams.slam_vel_thresh[0] = -0.45
   BuoyancyParams.tilt_scale[0] = 1.1
   BuoyancyParams.tilt_clamp[0] = 0.75
@@ -92,6 +94,7 @@ fn sample_buoyancy_4pt(
 
   let crest_low = BuoyancyParams.slam_crest_low[0]
   let crest_high = BuoyancyParams.slam_crest_high[0]
+  let crest_scale = BuoyancyParams.slam_crest_scale[0]
   let vel_thresh = BuoyancyParams.slam_vel_thresh[0]
 
   let fore_crest = h_fore - heave
@@ -99,7 +102,7 @@ fn sample_buoyancy_4pt(
   if fore_crest > crest_low and prev_vy < vel_thresh {
     slam = (fore_crest - crest_low) * (-prev_vy)
   } else if fore_crest > crest_high {
-    slam = (fore_crest - crest_high) * 1.15
+    slam = (fore_crest - crest_high) * crest_scale
   }
 
   BuoyancyOut.len = u32(1)

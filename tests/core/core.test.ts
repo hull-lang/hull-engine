@@ -123,6 +123,66 @@ describe("Engine compiler budgets, rollback & reset-leak proofs", () => {
       expect(sawPierContact).toBe(true);
       // Calm preset wave height stays tiny (< 0.25m)
       expect(Math.abs(cove.tables.Buoy.y[0] ?? 99)).toBeLessThan(0.5);
+
+      // WaveParams -> buoyancy.hull parity: mutating WaveParams.w0_amp changes step_floating_body heave immediately
+      cove.actions.reset_cove(42, 0.016666668);
+      cove.tables.WaveParams.amp_scale[0] = 0.5;
+      cove.tables.WaveParams.w0_amp[0] = 0.0;
+      cove.tables.WaveParams.w1_amp[0] = 0.0;
+      cove.tables.WaveParams.w2_amp[0] = 0.0;
+      cove.tables.WaveParams.w3_amp[0] = 0.0;
+      cove.actions.step_tick();
+      const yFlat = cove.tables.Buoy.y[0] ?? 0;
+
+      cove.actions.reset_cove(42, 0.016666668);
+      cove.tables.WaveParams.amp_scale[0] = 0.5;
+      cove.tables.WaveParams.w0_amp[0] = 15.0;
+      cove.tables.WaveParams.w0_dx[0] = 1.0;
+      cove.tables.WaveParams.w0_dz[0] = 0.0;
+      cove.tables.WaveParams.w0_freq[0] = 0.2;
+      cove.tables.WaveParams.w0_speed[0] = 0.0;
+      cove.tables.Buoy.x[0] = 7.8539816; // sin(0.2 * x) = 1.0 -> huge crest
+      cove.tables.Buoy.y[0] = 0.0;
+      cove.actions.step_tick();
+      const yTall = cove.tables.Buoy.y[0] ?? 0;
+      expect(yTall).toBeGreaterThan(yFlat + 0.005);
+
+      // Dynamic vertical capsule (r=0.4, half_y=1.8, center y=1.0 -> feet at -0.8) vs static OBB floor (top y=0)
+      cove.actions.reset_cove(42, 0.016666668);
+      cove.tables.Colliders.pos_x[1] = 40.0;
+      cove.tables.Colliders.pos_y[1] = 1.0;
+      cove.tables.Colliders.pos_z[1] = 40.0;
+      cove.tables.Colliders.radius[1] = 0.4;
+      cove.tables.Colliders.half_y[1] = 1.8;
+      // Reposition static OBB slot 3 as a floor slab with top face at y = 0.0 (by=-1.0, hy=1.0)
+      cove.tables.Colliders.pos_x[3] = 40.0;
+      cove.tables.Colliders.pos_y[3] = -1.0;
+      cove.tables.Colliders.pos_z[3] = 40.0;
+      cove.tables.Colliders.half_x[3] = 4.0;
+      cove.tables.Colliders.half_y[3] = 1.0;
+      cove.tables.Colliders.half_z[3] = 4.0;
+      cove.tables.Colliders.radius[3] = 0.0;
+      cove.actions.step_tick();
+      expect(cove.tables.Contacts.len).toBe(1);
+      expect(cove.tables.Contacts.a_idx[0]).toBe(1);
+      expect(cove.tables.Contacts.ny[0]).toBeCloseTo(1.0, 4);
+      expect(cove.tables.Contacts.penetration[0]).toBeCloseTo(0.8, 3);
+
+      // Dynamic vertical capsule vs static sphere (by=-1.0, br=1.0 -> top at y=0.0; 0.8m penetration)
+      cove.tables.Colliders.half_x[3] = 0.0;
+      cove.tables.Colliders.half_y[3] = 0.0;
+      cove.tables.Colliders.half_z[3] = 0.0;
+      cove.tables.Colliders.radius[3] = 1.0;
+      cove.actions.step_tick();
+      expect(cove.tables.Contacts.len).toBe(1);
+      expect(cove.tables.Contacts.a_idx[0]).toBe(1);
+      expect(cove.tables.Contacts.ny[0]).toBeCloseTo(1.0, 4);
+      expect(cove.tables.Contacts.penetration[0]).toBeCloseTo(0.8, 3);
+
+      // Separated capsule above static sphere (center y=2.0 -> feet at y=0.2 > 0.0) -> 0 contacts
+      cove.tables.Colliders.pos_y[1] = 2.0;
+      cove.actions.step_tick();
+      expect(cove.tables.Contacts.len).toBe(0);
     } finally {
       cove.dispose();
     }
@@ -257,6 +317,22 @@ describe("Core slab codec/diff, GLB parser & SnapshotRing", () => {
       16 / 9,
     );
     expect(isoRig.kind).toBe("isometric");
+    // Freshly reset slab (yaw=0, pitch=0) with CAMERA_MODE_ISOMETRIC must apply canonical isometric defaults
+    const defaultIsoRig = cameraRigFromSlab(
+      {
+        mode: new Uint32Array([CAMERA_MODE_ISOMETRIC]),
+        pos_x: new Float32Array([0]), pos_y: new Float32Array([28]), pos_z: new Float32Array([-42]),
+        target_x: new Float32Array([0]), target_y: new Float32Array([0]), target_z: new Float32Array([0]),
+        yaw: new Float32Array([0]), pitch: new Float32Array([0]), roll: new Float32Array([0]),
+        fov: new Float32Array([0.85]), ortho_height: new Float32Array([20]), zoom: new Float32Array([1]),
+      },
+      16 / 9,
+    );
+    expect(defaultIsoRig.kind).toBe("isometric");
+    if (defaultIsoRig.kind === "isometric") {
+      expect(defaultIsoRig.yawRad).toBeCloseTo(Math.PI * 0.25, 4);
+      expect(defaultIsoRig.pitchRad).toBeCloseTo(Math.atan(Math.SQRT1_2), 4);
+    }
     const orthoRig = cameraRigFromSlab(
       {
         mode: new Uint32Array([CAMERA_MODE_ORTHO2D]),

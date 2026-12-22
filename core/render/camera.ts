@@ -310,10 +310,14 @@ export function cameraRigFromSlab(cam: SlabCameraView, aspect: number): CameraRi
   if (mode === CAMERA_MODE_ISOMETRIC) {
     const d = Math.hypot(px - tx, py - ty, pz - tz);
     const distance = d > 1e-3 ? d : 100;
+    const rawYaw = cam.yaw?.[0] ?? 0;
+    const rawPitch = cam.pitch?.[0] ?? 0;
+    const anglesUnset =
+      cam.yaw === undefined || (Math.abs(rawYaw) < 1e-6 && Math.abs(rawPitch) < 1e-6);
     return {
       kind: "isometric", targetX: tx, targetY: ty, targetZ: tz, orthoHeight, aspect, distance, zoom,
-      yawRad: cam.yaw !== undefined ? (cam.yaw[0] ?? DEFAULT_ISO_YAW) : DEFAULT_ISO_YAW,
-      pitchRad: cam.pitch !== undefined ? (cam.pitch[0] ?? DEFAULT_ISO_PITCH) : DEFAULT_ISO_PITCH,
+      yawRad: anglesUnset ? DEFAULT_ISO_YAW : rawYaw,
+      pitchRad: anglesUnset ? DEFAULT_ISO_PITCH : rawPitch,
       near: hasPlanes ? rawNear : 0.1, far: hasPlanes ? rawFar : Math.max(distance * 4, 500),
     };
   }

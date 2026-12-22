@@ -1,14 +1,21 @@
 // Typed water presets, grid builder, and drop-in WebGPU ocean pass compiled from `parts/water/ocean.hull?render`.
 // Zero hand-written WGSL, transactional GPU init rollback, zero per-frame allocations.
 
-import { createRenderBindGroup } from "@hull-lang/sdk";
-import oceanShader, {
-  ENTRY_BINDINGS as OCEAN_ENTRY_BINDINGS,
-  ENTRY_POINTS as OCEAN_ENTRY_POINTS,
-  STRUCT_SIZES as OCEAN_STRUCT_SIZES,
+import { createRenderBindGroup, type ShaderBindingMap } from "@hull-lang/sdk";
+import rawOceanShader, {
+  ENTRY_BINDINGS as RAW_OCEAN_ENTRY_BINDINGS,
+  ENTRY_POINTS as RAW_OCEAN_ENTRY_POINTS,
+  STRUCT_SIZES as RAW_OCEAN_STRUCT_SIZES,
 } from "./ocean.hull?render";
 
-export { oceanShader, OCEAN_ENTRY_BINDINGS, OCEAN_ENTRY_POINTS, OCEAN_STRUCT_SIZES };
+export const oceanShader: string = rawOceanShader;
+export const OCEAN_ENTRY_POINTS: { readonly vs_ocean: "vs_ocean"; readonly fs_ocean: "fs_ocean" } = RAW_OCEAN_ENTRY_POINTS;
+export const OCEAN_ENTRY_BINDINGS: { readonly vs_ocean: ShaderBindingMap; readonly fs_ocean: ShaderBindingMap } = RAW_OCEAN_ENTRY_BINDINGS;
+export const OCEAN_STRUCT_SIZES: {
+  readonly WaveParamsSlab: number;
+  readonly OceanUniformsUniform: number;
+  readonly OceanVsOut: number;
+} = RAW_OCEAN_STRUCT_SIZES;
 export default oceanShader;
 
 const BUF_INDEX = 0x0010;
@@ -26,6 +33,33 @@ export interface OceanWaveComponent {
 }
 export type OceanWaveSpectrum = readonly [OceanWaveComponent, OceanWaveComponent, OceanWaveComponent, OceanWaveComponent];
 
+export interface SlabWaveParamsView {
+  readonly amp_scale: ArrayLike<number>;
+  readonly w0_dx: ArrayLike<number>; readonly w0_dz: ArrayLike<number>; readonly w0_freq: ArrayLike<number>;
+  readonly w0_speed: ArrayLike<number>; readonly w0_amp: ArrayLike<number>; readonly w0_steep: ArrayLike<number>;
+  readonly w1_dx: ArrayLike<number>; readonly w1_dz: ArrayLike<number>; readonly w1_freq: ArrayLike<number>;
+  readonly w1_speed: ArrayLike<number>; readonly w1_amp: ArrayLike<number>; readonly w1_steep: ArrayLike<number>;
+  readonly w2_dx: ArrayLike<number>; readonly w2_dz: ArrayLike<number>; readonly w2_freq: ArrayLike<number>;
+  readonly w2_speed: ArrayLike<number>; readonly w2_amp: ArrayLike<number>; readonly w2_steep: ArrayLike<number>;
+  readonly w3_dx: ArrayLike<number>; readonly w3_dz: ArrayLike<number>; readonly w3_freq: ArrayLike<number>;
+  readonly w3_speed: ArrayLike<number>; readonly w3_amp: ArrayLike<number>; readonly w3_steep: ArrayLike<number>;
+}
+
+/** Reads `WaveParams[0]` from a compiled Hull slab into `OceanParams` overrides for 100% CPU/GPU parity. */
+export function readWaveParamsFromSlab(
+  slab: SlabWaveParamsView,
+): { readonly waveAmp: number; readonly waves: OceanWaveSpectrum } {
+  return {
+    waveAmp: slab.amp_scale[0] ?? 0,
+    waves: [
+      { dx: slab.w0_dx[0] ?? 0, dz: slab.w0_dz[0] ?? 1, freq: slab.w0_freq[0] ?? 0.075, speed: slab.w0_speed[0] ?? 1.35, amp: slab.w0_amp[0] ?? 1.15, steep: slab.w0_steep[0] ?? 0.28 },
+      { dx: slab.w1_dx[0] ?? 0.58, dz: slab.w1_dz[0] ?? 0.81, freq: slab.w1_freq[0] ?? 0.115, speed: slab.w1_speed[0] ?? 1.72, amp: slab.w1_amp[0] ?? 0.52, steep: slab.w1_steep[0] ?? 0.24 },
+      { dx: slab.w2_dx[0] ?? -0.58, dz: slab.w2_dz[0] ?? 0.81, freq: slab.w2_freq[0] ?? 0.128, speed: slab.w2_speed[0] ?? 1.88, amp: slab.w2_amp[0] ?? 0.48, steep: slab.w2_steep[0] ?? 0.24 },
+      { dx: slab.w3_dx[0] ?? 0, dz: slab.w3_dz[0] ?? -1, freq: slab.w3_freq[0] ?? 0.26, speed: slab.w3_speed[0] ?? 2.75, amp: slab.w3_amp[0] ?? 0.16, steep: slab.w3_steep[0] ?? 0.18 },
+    ],
+  };
+}
+
 function canonicalWaves(s0: number, s1: number, s2: number, s3: number): OceanWaveSpectrum {
   return [
     { dx: 0.0, dz: 1.0, freq: 0.075, speed: 1.35, amp: 1.15, steep: s0 },
@@ -38,36 +72,16 @@ function canonicalWaves(s0: number, s1: number, s2: number, s3: number): OceanWa
 const DEFAULT_WAVES: OceanWaveSpectrum = canonicalWaves(0.28, 0.24, 0.24, 0.18);
 
 export interface OceanParams {
-  readonly deepColor: Vec3Tuple;
-  readonly shallowColor: Vec3Tuple;
-  readonly subsurfaceColor: Vec3Tuple;
-  readonly foamColor: Vec3Tuple;
-  readonly sunColor: Vec3Tuple;
-  readonly horizonColor: Vec3Tuple;
-  readonly zenithColor: Vec3Tuple;
-  readonly sunDir: Vec3Tuple;
-  readonly sunIntensity: number;
-  readonly waveAmp: number;
-  readonly chopScale: number;
-  readonly windAngle: number;
-  readonly windSpeed: number;
-  readonly foamStrength: number;
-  readonly fresnelStrength: number;
-  readonly skyReflectStrength: number;
-  readonly glitterStrength: number;
-  readonly subsurfaceStrength: number;
-  readonly fogStart: number;
-  readonly fogEnd: number;
-  readonly fogDensity: number;
-  readonly flash: number;
-  readonly exposure: number;
-  readonly gridExtent: number;
-  readonly wakeHalfLength: number;
-  readonly wakeBeam: number;
-  readonly wakeStrength: number;
-  readonly wakeTrailLength: number;
-  readonly wakes: readonly OceanWake[];
-  readonly waves?: OceanWaveSpectrum;
+  readonly deepColor: Vec3Tuple; readonly shallowColor: Vec3Tuple; readonly subsurfaceColor: Vec3Tuple;
+  readonly foamColor: Vec3Tuple; readonly sunColor: Vec3Tuple; readonly horizonColor: Vec3Tuple;
+  readonly zenithColor: Vec3Tuple; readonly sunDir: Vec3Tuple; readonly sunIntensity: number;
+  readonly waveAmp: number; readonly chopScale: number; readonly windAngle: number; readonly windSpeed: number;
+  readonly foamStrength: number; readonly fresnelStrength: number; readonly skyReflectStrength: number;
+  readonly glitterStrength: number; readonly subsurfaceStrength: number;
+  readonly fogStart: number; readonly fogEnd: number; readonly fogDensity: number;
+  readonly flash: number; readonly exposure: number; readonly gridExtent: number;
+  readonly wakeHalfLength: number; readonly wakeBeam: number; readonly wakeStrength: number;
+  readonly wakeTrailLength: number; readonly wakes: readonly OceanWake[]; readonly waves?: OceanWaveSpectrum;
 }
 
 export const OCEAN_PRESETS: Readonly<Record<OceanPresetName, OceanParams>> = {

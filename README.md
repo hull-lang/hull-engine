@@ -89,13 +89,16 @@ import { createSkyPass } from "@hull-lang/engine/parts/atmosphere/sky";
 import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
 ```
 
-Declare your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation:
+Declare the package path and your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation:
 
 ```hull
 config {
   strict: true
+  packages {
+    "@hull-lang/engine": "./node_modules/@hull-lang/engine"
+  }
   layers {
-    layer my_game { dir: "src", allow: ["self", "@hull-lang/engine/core", "@hull-lang/engine/parts"] }
+    layer my_game { dir: "src", allow: ["self", "@hull-lang/engine"] }
   }
 }
 ```

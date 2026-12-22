@@ -50,7 +50,7 @@ Water is split into three composable pieces sharing one 4-wave spectrum so CPU b
 - `step_floating_body(x, y, z, vx, vy, vz, pitch, roll, dt, sim_time, amp_scale, wind_x, wind_z)` integrates a floating rigid body into `@ephemeral FloatBodyOut[1]`.
 
 ### 3. Drop-In Ocean Pass (`parts/water/ocean.ts` & `ocean.hull`)
-`createOceanPass` builds the ocean index grid and compiles `ocean.hull?render` with presets `"calm"`, `"swell"`, and `"storm"`. It accepts custom 4-wave `waves` spectra and up to 4 parameterized `wakes` (`{ x, z, vx, vz }` + `wakeHalfLength`, `wakeBeam`, `wakeStrength`, `wakeTrailLength`).
+`createOceanPass` builds the ocean index grid and compiles `ocean.hull?render` with presets `"calm"`, `"swell"`, and `"storm"`. It accepts custom 4-wave `waves` spectra (or `readWaveParamsFromSlab(prog.tables.WaveParams)` directly from Wasm for one source of truth) and up to 4 parameterized `wakes` (`{ x, z, vx, vz }` + `wakeHalfLength`, `wakeBeam`, `wakeStrength`, `wakeTrailLength`).
 
 ```ts
 import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
@@ -97,7 +97,7 @@ particlesPass.update(viewProj, camBasis, { tintCool: [0.75, 0.92, 1.0] });
 particlesPass.draw(renderPass);
 ```
 
-`createParticleRenderPass` (`parts/particles/render.ts`) renders soft billboards and velocity/axis-aligned streaks directly from `pool.buffer` with zero CPU readback.
+`createParticleRenderPass` (`parts/particles/render.ts`) defaults to `msaaCount: 4` and automatic sRGB encoding (`!format.endsWith("-srgb")`) to compose cleanly with `createCoreRenderTargets`, `createSkyPass`, and `createOceanPass`, rendering soft billboards and velocity/axis-aligned streaks directly from `pool.buffer` with zero CPU readback.
 
 ## Micro-Neural-Network Inference (`parts/nn/`)
 

@@ -386,7 +386,39 @@ describe("Dawn/Metal headless WebGPU rendering & 0/0/0 leak verification", () =>
       enc2.finish();
       expect(() => culler.batchBase(-1)).toThrow(RangeError);
       expect(() => culler.batchIndirectOffset(2)).toThrow(RangeError);
+      expect(() => pack(8, true, 0)).toThrow(RangeError);
+      expect(() => pack(-1, true, 0)).toThrow(RangeError);
       expect(() => cullModRaw["createGpuFrustumCuller"]({ device, batches: [] })).toThrow(RangeError);
+
+      // Two separate encoders submitted together in one queue.submit must NOT clobber each other's frustum
+      const vpAway = new Float32Array(16);
+      computeViewProjInto(view, proj, vpAway, {
+        eyeX: 0, eyeY: 500, eyeZ: 0, targetX: 0, targetY: 500, targetZ: 10,
+        fovRad: 0.8, aspect: 16 / 9, near: 0.5, far: 100,
+      });
+      const readA = device.createBuffer({ label: "read-ind-a", size: 20, usage: BUF_MAP_READ | BUF_COPY_DST });
+      const readB = device.createBuffer({ label: "read-ind-b", size: 20, usage: BUF_MAP_READ | BUF_COPY_DST });
+      try {
+        const encA = device.createCommandEncoder({ label: "cull-multi-a" });
+        culler.encode(encA, vp, 5);
+        encA.copyBufferToBuffer(culler.indirectBuffer, culler.batchIndirectOffset(0), readA, 0, 20);
+        const encB = device.createCommandEncoder({ label: "cull-multi-b" });
+        culler.encode(encB, vpAway, 5);
+        encB.copyBufferToBuffer(culler.indirectBuffer, culler.batchIndirectOffset(0), readB, 0, 20);
+        device.queue.submit([encA.finish(), encB.finish()]);
+
+        await readA.mapAsync(BUF_MAP_READ);
+        const indA = new Uint32Array(readA.getMappedRange().slice(0));
+        readA.unmap();
+        await readB.mapAsync(BUF_MAP_READ);
+        const indB = new Uint32Array(readB.getMappedRange().slice(0));
+        readB.unmap();
+        expect(indA[1]).toBe(1);
+        expect(indB[1]).toBe(0);
+      } finally {
+        readA.destroy();
+        readB.destroy();
+      }
     } finally {
       readIndirect.destroy();
       readVis.destroy();
@@ -567,5 +599,74 @@ describe("Dawn/Metal headless WebGPU rendering & 0/0/0 leak verification", () =>
       prog.dispose();
     }
     assertZeroLeaks("sunny-cove-parts-proof");
+  }, 30_000);
+
+  test("default createCoreRenderTargets + createSkyPass + createOceanPass + createParticleRenderPass compose with 0 errors and 0/0/0 leaks", async () => {
+    const device = sharedDevice;
+    const vite = sharedVite;
+    if (!device || !vite) throw new Error("Dawn test fixture unavailable");
+    gpuErrors = [];
+
+    const targetsMod = await vite.ssrLoadModule("/core/render/targets.ts");
+    const camMod = await vite.ssrLoadModule("/core/render/camera.ts");
+    const skyMod = await vite.ssrLoadModule("/parts/atmosphere/sky.ts");
+    const oceanMod = await vite.ssrLoadModule("/parts/water/ocean.ts");
+    const poolMod = await vite.ssrLoadModule("/parts/particles/pool.ts");
+    const pRenderMod = await vite.ssrLoadModule("/parts/particles/render.ts");
+
+    const format: GPUTextureFormat = "rgba8unorm";
+    const rt = targetsMod["createCoreRenderTargets"](device, 160, 90, format);
+    const sky = skyMod["createSkyPass"]({ device, format });
+    const ocean = oceanMod["createOceanPass"]({ device, format, gridRes: 16 });
+    const pool = poolMod["createGpuParticlePool"]({ device });
+    const pPass = pRenderMod["createParticleRenderPass"]({ device, format, pool, depthFormat: "depth24plus" });
+    const colorTex = device.createTexture({
+      label: "default-compose-color", size: [160, 90, 1], format, usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC,
+    });
+    try {
+      const v = new Float32Array(16), p = new Float32Array(16), vp = new Float32Array(16), inv = new Float32Array(16);
+      const basis = new Float32Array(9);
+      camMod["computeViewProjInto"](v, p, vp, {
+        eyeX: 0, eyeY: 8, eyeZ: -18, targetX: 0, targetY: 0, targetZ: 0,
+        fovRad: 0.8, aspect: 160 / 90, near: 0.25, far: 400,
+      }, basis);
+      camMod["mat4InvertInto"](inv, vp);
+      pool.spawn({ x: 0, y: 2, z: 0, radius: 0.5, maxLife: 2, style: 0 });
+      sky.update(inv, [0, 8, -18], 0.5);
+      ocean.update(vp, [0, 8, -18], 0.5);
+      pPass.update(vp, basis);
+
+      const enc = device.createCommandEncoder({ label: "default-compose-enc" });
+      pool.step(enc, 1 / 60);
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: rt.msaaColorView,
+          resolveTarget: colorTex.createView(),
+          loadOp: "clear",
+          storeOp: "discard",
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        }],
+        depthStencilAttachment: {
+          view: rt.depthView,
+          depthClearValue: 1.0,
+          depthLoadOp: "clear",
+          depthStoreOp: "discard",
+        },
+      });
+      ocean.draw(pass);
+      sky.draw(pass);
+      pPass.draw(pass);
+      pass.end();
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    } finally {
+      colorTex.destroy();
+      pPass.dispose();
+      pool.dispose();
+      ocean.dispose();
+      sky.dispose();
+      targetsMod["destroyCoreRenderTargets"](rt);
+    }
+    assertZeroLeaks("default-parts-compose");
   }, 30_000);
 });
