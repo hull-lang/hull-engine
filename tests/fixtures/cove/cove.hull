@@ -2,11 +2,11 @@
 // Consumes core/slab.hull, core/physics.hull, parts/water/{surface,buoyancy}.hull,
 // and parts/nn/rl_slab.hull with zero combat or naval logic.
 
-use "../../core/slab.hull"
-use "../../core/physics.hull"
-use "../../parts/water/surface.hull"
-use "../../parts/water/buoyancy.hull"
-use "../../parts/nn/rl_slab.hull"
+use "../../../core/slab.hull"
+use "../../../core/physics.hull"
+use "../../../parts/water/surface.hull"
+use "../../../parts/water/buoyancy.hull"
+use "../../../parts/nn/rl_slab.hull"
 
 @budget(hull_kb: 512, tables: 20)
 

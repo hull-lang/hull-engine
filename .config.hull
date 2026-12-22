@@ -3,7 +3,7 @@ config {
   layers {
     layer core { dir: "core", allow: ["core"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
     layer parts { dir: "parts", allow: ["core", "parts"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
-    layer fixture_arena { dir: "games/fixture-arena", allow: ["core", "self"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
-    layer sunny_cove { dir: "games/sunny-cove", allow: ["core", "parts", "self"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
+    layer fixture_arena { dir: "tests/fixtures/arena", allow: ["core", "self"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
+    layer fixture_cove { dir: "tests/fixtures/cove", allow: ["core", "parts", "self"], deny_libs: ["libs/hull-3d", "libs/hull-physics"] }
   }
 }

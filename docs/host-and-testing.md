@@ -85,12 +85,12 @@ Run the full verification pipeline before landing any engine or game change:
 
 1. **Static proofs & layer boundaries (`<5 ms`)**:
    ```sh
-   hull check --budget games/sunny-cove/cove.hull
+   hull check --budget tests/fixtures/cove/cove.hull
    hull check --wgsl parts/water/ocean.hull
    ```
 2. **Determinism & reset hygiene (`hull run`)**:
    ```sh
-   hull run games/sunny-cove/cove.hull \
+   hull run tests/fixtures/cove/cove.hull \
      --rollback-check="reset_cove(42,0.0166667):step_tick:60:16" \
      --reset-leak-check="reset_cove(42,0.0166667):step_tick"
    ```
@@ -102,8 +102,4 @@ Run the full verification pipeline before landing any engine or game change:
    ```sh
    bun run test:unit
    ```
-   Verifies 3D raycasts/OBBs, all 5 camera modes, GPU frustum culling clamp (`270 -> 256`) and double-encode guard, `killY: null` underwater particles, external `@hull-lang/engine/*` `.hull` resolution, and live Dawn rendering of `fixture-arena` + `sunny-cove` with `0/0/0` GPU leaks.
-5. **Production Vite bundle & module smoke**:
-   ```sh
-   bun run build && bun run smoke
-   ```
+   Verifies 3D raycasts/OBBs, all 5 camera modes, GPU frustum culling clamp (`270 -> 256`) and double-encode guard, `killY: null` underwater particles, external `@hull-lang/engine/*` `.hull` resolution, and headless Dawn rendering of the `arena` + `cove` fixtures with `0/0/0` GPU leaks.

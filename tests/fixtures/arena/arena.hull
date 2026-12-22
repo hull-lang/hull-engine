@@ -1,8 +1,8 @@
 // Isolated 3D hover-cube arena game built strictly over core/slab.hull and core/physics.hull.
 // Two competing cube bots, four static arena pillars, and swept laser bolts.
 
-use "../../core/slab.hull"
-use "../../core/physics.hull"
+use "../../../core/slab.hull"
+use "../../../core/physics.hull"
 
 @budget(hull_kb: 512, tables: 20)
 

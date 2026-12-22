@@ -3,8 +3,8 @@
   "references": [
     { "path": "./core" },
     { "path": "./parts" },
-    { "path": "./games/fixture-arena" },
-    { "path": "./games/sunny-cove" },
+    { "path": "./tests/fixtures/arena" },
+    { "path": "./tests/fixtures/cove" },
     { "path": "./tsconfig.tools.json" }
   ]
 }

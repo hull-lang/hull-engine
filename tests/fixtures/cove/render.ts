@@ -12,7 +12,7 @@ import { createSkyPass, type SkyPass } from "../../../parts/atmosphere/sky";
 import { createGpuParticlePool, type GpuParticlePool } from "../../../parts/particles/pool";
 import { createParticleRenderPass, type ParticleRenderPass } from "../../../parts/particles/render";
 import { createOceanPass, readWaveParamsFromSlab, type OceanPass, type SlabWaveParamsView } from "../../../parts/water/ocean";
-import { HULL_LAYOUT } from "../cove.hull?wasm";
+import { HULL_LAYOUT } from "./cove.hull?wasm";
 
 const CLEAR_COLOR: GPUColorDict = { r: 0.46, g: 0.70, b: 0.96, a: 1.0 };
 
