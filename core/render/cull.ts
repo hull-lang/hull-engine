@@ -38,35 +38,22 @@ export const CULL_ITEMS_PACKED_OFFSET = CULL_ITEMS_TBL.columns.packed.offset - C
 export const CULL_ITEMS_RADIUS_OFFSET = CULL_ITEMS_TBL.columns.radius.offset - CULL_ITEMS_TBL.baseOffset;
 export const CULL_ITEMS_SLAB_BYTES = STRUCT_SIZES.CullItemsSlab;
 
-/** Draw template for non-indexed (`drawIndirect`) or indexed (`drawIndexedIndirect`) batches. */
 export interface CullDrawTemplate {
-  /** Vertex count (non-indexed) or index count (indexed). */
   readonly count: number;
-  /** First vertex (non-indexed) or first index (indexed). */
   readonly first?: number;
-  /** Base vertex (indexed) or first instance (non-indexed). */
   readonly baseOrFirstInstance?: number;
-  /** First instance (indexed; ignored by non-indexed drawIndirect). */
   readonly firstInstance?: number;
 }
 
 export interface GpuFrustumCullerOptions {
   readonly device: GPUDevice;
-  /** Non-indexed or indexed draw templates for batches 0..N-1 (1..8 batches). */
   readonly batches: readonly CullDrawTemplate[];
-  /** When supplied, culls `Transforms` directly (`cull_transforms`). */
   readonly transformsBuffer?: GPUBuffer;
-  /** When supplied (and `transformsBuffer` is omitted), binds caller's zero-copy `CullItems` buffer. */
   readonly itemsBuffer?: GPUBuffer;
-  /** Bounding sphere multiplier applied to `Transforms.scale` (default 1.0). */
   readonly radiusScale?: number;
-  /** Minimum bounding sphere radius in world units (default 0.5). */
   readonly minRadius?: number;
-  /** Test the far frustum plane in addition to left/right/bottom/top/near (default true). */
   readonly testFarPlane?: boolean;
-  /** Add `COPY_SRC` usage to `indirectBuffer`/`visibleBuffer` for GPU readback tests (default false). */
   readonly allowReadback?: boolean;
-  /** Optional debug label prefix. */
   readonly label?: string;
 }
 
@@ -77,23 +64,25 @@ export interface GpuFrustumCuller {
   readonly batchCount: number;
   readonly batchStride: number;
   readonly disposed: boolean;
-  /** Byte offset into `indirectBuffer` for `drawIndirect` / `drawIndexedIndirect` of `batchIdx`. */
   batchIndirectOffset(batchIdx: number): number;
-  /** Element base index into `CullVisible.indices` for `batchIdx` (`batchIdx * batchStride`). */
   batchBase(batchIdx: number): number;
-  /** Uploads SoA `CullItems` columns (when culler owns `itemsBuffer`). */
   uploadItems(
     cx: Float32Array, cy: Float32Array, cz: Float32Array,
     radius: Float32Array, packed: Uint32Array, itemCount: number,
   ): void;
-  /** Encodes GPU batch-counter reset + frustum cull + batch clamp via Metal-safe chained passes. */
   encode(encoder: GPUCommandEncoder, viewProj: Float32Array, itemCount: number): void;
   dispose(): void;
 }
 
 /** Packs `(batchId, active, sourceIdx)` into `CullItems.packed[i]` layout. */
 export function packCullItemMeta(batchId: number, active: boolean, sourceIdx: number): number {
-  return ((sourceIdx & 0x07ffffff) << 5) | (active ? 16 : 0) | (batchId & 7);
+  if (!Number.isInteger(batchId) || batchId < 0 || batchId >= CULL_MAX_BATCHES) {
+    throw new RangeError(`batchId must be an integer in [0, ${CULL_MAX_BATCHES - 1}], got ${batchId}`);
+  }
+  if (!Number.isInteger(sourceIdx) || sourceIdx < 0 || sourceIdx > 0x07ffffff) {
+    throw new RangeError(`sourceIdx must be an integer in [0, 0x07ffffff], got ${sourceIdx}`);
+  }
+  return ((sourceIdx & 0x07ffffff) << 5) | (active ? 16 : 0) | batchId;
 }
 
 /** Writes static WebGPU draw templates into a `CullIndirect` storage+indirect buffer. */
@@ -146,7 +135,9 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
   }
 
   const owned: GPUBuffer[] = [];
-  let uniformBuffer: GPUBuffer, indirectBuffer: GPUBuffer, visibleBuffer: GPUBuffer;
+  const uniformBytes = STRUCT_SIZES.CullUniformsUniform;
+  const UNIFORM_RING_SLOTS = 16;
+  let uniformBuffer: GPUBuffer, uniformStagingBuffer: GPUBuffer, indirectBuffer: GPUBuffer, visibleBuffer: GPUBuffer;
   let itemsBuffer: GPUBuffer | null = null, ownsItemsBuffer = false;
   let resetPipeline: GPUComputePipeline, cullPipeline: GPUComputePipeline, clampPipeline: GPUComputePipeline;
   let resetBindGroup: GPUBindGroup, cullBindGroup: GPUBindGroup, clampBindGroup: GPUBindGroup;
@@ -154,10 +145,17 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
   try {
     uniformBuffer = device.createBuffer({
       label: `${label}-uniforms`,
-      size: STRUCT_SIZES.CullUniformsUniform,
+      size: uniformBytes,
       usage: BUF_UNIFORM | BUF_COPY_DST,
     });
     owned.push(uniformBuffer);
+
+    uniformStagingBuffer = device.createBuffer({
+      label: `${label}-uniform-ring`,
+      size: uniformBytes * UNIFORM_RING_SLOTS,
+      usage: BUF_COPY_SRC | BUF_COPY_DST,
+    });
+    owned.push(uniformStagingBuffer);
 
     indirectBuffer = device.createBuffer({
       label: `${label}-indirect`,
@@ -252,7 +250,7 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
     device.queue.writeBuffer(itemsBuffer, 0, visHdr);
   }
 
-  const uniformScratch = new Float32Array(STRUCT_SIZES.CullUniformsUniform / 4);
+  const uniformScratch = new Float32Array(uniformBytes / 4);
   const cullWorkgroups: [number, number, number] = [1, 1, 1];
   const specs: readonly [ComputeDispatchSpec, ComputeDispatchSpec, ComputeDispatchSpec] = [
     { label: `${label}-reset`, pipeline: resetPipeline, bindGroups: [resetBindGroup], workgroups: [1, 1, 1] },
@@ -262,6 +260,7 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
   const resetOnlySpecs: readonly [ComputeDispatchSpec] = [specs[0]];
   const encodedEncoders = new WeakSet<GPUCommandEncoder>();
 
+  let stagingSlot = 0;
   let disposed = false;
 
   const assertBatchIdx = (batchIdx: number): void => {
@@ -308,7 +307,13 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
     uniformScratch[0] = n; uniformScratch[1] = batchCount; uniformScratch[2] = batchStride; uniformScratch[3] = radiusScale;
     uniformScratch[4] = minRadius; uniformScratch[5] = testFar ? 1.0 : 0.0; uniformScratch[6] = 0; uniformScratch[7] = 0;
     uniformScratch.set(viewProj.subarray(0, 16), 8);
-    device.queue.writeBuffer(uniformBuffer, 0, uniformScratch.buffer, uniformScratch.byteOffset, uniformScratch.byteLength);
+    const ringOff = stagingSlot * uniformBytes;
+    stagingSlot = (stagingSlot + 1) & (UNIFORM_RING_SLOTS - 1);
+    device.queue.writeBuffer(
+      uniformStagingBuffer, ringOff,
+      uniformScratch.buffer, uniformScratch.byteOffset, uniformScratch.byteLength,
+    );
+    encoder.copyBufferToBuffer(uniformStagingBuffer, ringOff, uniformBuffer, 0, uniformBytes);
     if (n === 0) { dispatchChainedCompute(encoder, resetOnlySpecs); return; }
     cullWorkgroups[0] = Math.ceil(n / WORKGROUP_SIZE);
     dispatchChainedCompute(encoder, specs);

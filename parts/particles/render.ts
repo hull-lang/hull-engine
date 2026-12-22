@@ -1,20 +1,23 @@
 // Drop-in default GPU particle billboard & streak render pass backed by `parts/particles/render.hull?render`.
 // Zero hand-written WGSL, typed @hull-lang/sdk bind groups, transactional init rollback, zero per-frame allocs.
 
-import { createRenderBindGroup } from "@hull-lang/sdk";
+import { createRenderBindGroup, type ShaderBindingMap } from "@hull-lang/sdk";
 import type { GpuParticlePool } from "./pool";
-import particleRenderShader, {
-  ENTRY_BINDINGS as PARTICLE_RENDER_ENTRY_BINDINGS,
-  ENTRY_POINTS as PARTICLE_RENDER_ENTRY_POINTS,
-  STRUCT_SIZES as PARTICLE_RENDER_STRUCT_SIZES,
+import rawParticleRenderShader, {
+  ENTRY_BINDINGS as RAW_PARTICLE_RENDER_ENTRY_BINDINGS,
+  ENTRY_POINTS as RAW_PARTICLE_RENDER_ENTRY_POINTS,
+  STRUCT_SIZES as RAW_PARTICLE_RENDER_STRUCT_SIZES,
 } from "./render.hull?render";
 
-export {
-  particleRenderShader,
-  PARTICLE_RENDER_ENTRY_BINDINGS,
-  PARTICLE_RENDER_ENTRY_POINTS,
-  PARTICLE_RENDER_STRUCT_SIZES,
-};
+export const particleRenderShader: string = rawParticleRenderShader;
+export const PARTICLE_RENDER_ENTRY_POINTS: { readonly vs_particles: "vs_particles"; readonly fs_particles: "fs_particles" } = RAW_PARTICLE_RENDER_ENTRY_POINTS;
+export const PARTICLE_RENDER_ENTRY_BINDINGS: { readonly vs_particles: ShaderBindingMap; readonly fs_particles: ShaderBindingMap } = RAW_PARTICLE_RENDER_ENTRY_BINDINGS;
+export const PARTICLE_RENDER_STRUCT_SIZES: {
+  readonly VfxParticlesSlab: number;
+  readonly VfxStepUniformsUniform: number;
+  readonly ParticleRenderUniformsUniform: number;
+  readonly ParticleVsOut: number;
+} = RAW_PARTICLE_RENDER_STRUCT_SIZES;
 export default particleRenderShader;
 
 const BUF_COPY_DST = 0x0008;
@@ -59,9 +62,9 @@ export interface ParticleRenderPass {
 export function createParticleRenderPass(opts: ParticleRenderPassOptions): ParticleRenderPass {
   const { device, pool } = opts;
   const labelPrefix = opts.label ?? "hull-particle-render";
-  const msaaCount = opts.msaaCount ?? 1;
+  const msaaCount = opts.msaaCount ?? 4;
   const blendMode = opts.blendMode ?? "alpha";
-  const encodeSrgbFlag = opts.encodeSrgb ? 1 : 0;
+  const encodeSrgbFlag = (opts.encodeSrgb ?? !opts.format.endsWith("-srgb")) ? 1 : 0;
   const baseSoftness = opts.softness ?? DEFAULT_SOFTNESS;
   const baseCool = opts.tintCool ?? DEFAULT_TINT_COOL;
   const baseWarm = opts.tintWarm ?? DEFAULT_TINT_WARM;

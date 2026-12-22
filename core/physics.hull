@@ -586,22 +586,38 @@ fn resolve_solid_collisions() -> i32 {
 
       let is_obb = (hx > 0.0 and hz > 0.0) or ((hx > 0.0 or hy > 0.0 or hz > 0.0) and br <= 0.0)
       if is_obb {
-        // Sphere (ax, ay, az, ar) vs rotated OBB (bx, by, bz, hx, hy, hz, byaw)
+        // Vertical capsule [ay - cap_a, ay + cap_a] (radius ar) vs rotated OBB (bx, by, bz, hx, hy, hz, yaw)
         let cyaw = cos(Colliders.yaw[j])
         let syaw = sin(Colliders.yaw[j])
         let rel_x = ax - bx
-        let rel_y = ay - by
         let rel_z = az - bz
         let lx = rel_x * cyaw - rel_z * syaw
-        let ly = rel_y
         let lz = rel_x * syaw + rel_z * cyaw
 
         let qx = clamp(lx, -hx, hx)
-        let qy = clamp(ly, -hy, hy)
         let qz = clamp(lz, -hz, hz)
         let ddx = lx - qx
-        let ddy = ly - qy
         let ddz = lz - qz
+
+        let s_lo = ay - cap_a
+        let s_hi = ay + cap_a
+        let b_lo = by - hy
+        let b_hi = by + hy
+        let mut qy: f32 = 0.0
+        let mut ddy: f32 = 0.0
+        if s_lo > b_hi {
+          qy = hy
+          ddy = s_lo - b_hi
+        } else if s_hi < b_lo {
+          qy = -hy
+          ddy = s_hi - b_lo
+        } else {
+          let ov_lo = max(s_lo, b_lo)
+          let ov_hi = min(s_hi, b_hi)
+          qy = 0.5 * (ov_lo + ov_hi) - by
+          ddy = 0.0
+        }
+
         let d2 = ddx * ddx + ddy * ddy + ddz * ddz
 
         if d2 < ar * ar {
@@ -617,7 +633,14 @@ fn resolve_solid_collisions() -> i32 {
             pen = ar - d
           } else {
             let pen_x = hx - abs(lx)
-            let pen_y = hy - abs(ly)
+            let pen_up = b_hi - s_lo
+            let pen_down = s_hi - b_lo
+            let mut pen_y = pen_up
+            let mut sy_dir: f32 = 1.0
+            if pen_down < pen_up {
+              pen_y = pen_down
+              sy_dir = -1.0
+            }
             let pen_z = hz - abs(lz)
             if pen_x <= pen_z and (hy <= 0.0 or pen_x <= pen_y) {
               if lx < 0.0 {
@@ -627,11 +650,7 @@ fn resolve_solid_collisions() -> i32 {
               }
               pen = pen_x + ar
             } else if hy > 0.0 and pen_y <= pen_x and pen_y <= pen_z {
-              if ly < 0.0 {
-                lny = -1.0
-              } else {
-                lny = 1.0
-              }
+              lny = sy_dir
               pen = pen_y + ar
             } else {
               if lz < 0.0 {
@@ -654,9 +673,10 @@ fn resolve_solid_collisions() -> i32 {
           }
         }
       } else {
-        // 3D sphere vs pure sphere static collider
+        // 3D vertical capsule [ay - cap_a, ay + cap_a] (radius ar) vs static sphere collider
+        let sample_y = clamp(by, ay - cap_a, ay + cap_a)
         let dx = ax - bx
-        let dy = ay - by
+        let dy = sample_y - by
         let dz = az - bz
         let min_d = ar + br
         let d2 = dx * dx + dy * dy + dz * dz

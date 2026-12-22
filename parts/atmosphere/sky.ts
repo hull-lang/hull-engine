@@ -1,14 +1,17 @@
 // Typed atmosphere presets and drop-in WebGPU sky pass compiled from `parts/atmosphere/sky.hull?render`.
 // Zero hand-written WGSL, transactional GPU init rollback, zero per-frame allocations.
 
-import { createRenderBindGroup } from "@hull-lang/sdk";
-import skyShader, {
-  ENTRY_BINDINGS as SKY_ENTRY_BINDINGS,
-  ENTRY_POINTS as SKY_ENTRY_POINTS,
-  STRUCT_SIZES as SKY_STRUCT_SIZES,
+import { createRenderBindGroup, type ShaderBindingMap } from "@hull-lang/sdk";
+import rawSkyShader, {
+  ENTRY_BINDINGS as RAW_SKY_ENTRY_BINDINGS,
+  ENTRY_POINTS as RAW_SKY_ENTRY_POINTS,
+  STRUCT_SIZES as RAW_SKY_STRUCT_SIZES,
 } from "./sky.hull?render";
 
-export { skyShader, SKY_ENTRY_BINDINGS, SKY_ENTRY_POINTS, SKY_STRUCT_SIZES };
+export const skyShader: string = rawSkyShader;
+export const SKY_ENTRY_POINTS: { readonly vs_sky: "vs_sky"; readonly fs_sky: "fs_sky" } = RAW_SKY_ENTRY_POINTS;
+export const SKY_ENTRY_BINDINGS: { readonly vs_sky: ShaderBindingMap; readonly fs_sky: ShaderBindingMap } = RAW_SKY_ENTRY_BINDINGS;
+export const SKY_STRUCT_SIZES: { readonly SkyUniformsUniform: number; readonly SkyVsOut: number } = RAW_SKY_STRUCT_SIZES;
 export default skyShader;
 
 const BUF_UNIFORM = 0x0040;

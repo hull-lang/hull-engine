@@ -153,6 +153,81 @@ describe("Repository invariants & package provenance", () => {
       expect(nodeSurface.endsWith(".hull.ts")).toBe(false);
       expect(realpathSync(nodeSlab)).toBe(expectedSlab);
       expect(realpathSync(nodeSurface)).toBe(expectedSurface);
+
+      // Verify shipped .d.ts files contain zero relative .hull? imports and pass tsc --noEmit (skipLibCheck: false)
+      for (const rel of [
+        "dist/types/parts/atmosphere/sky.d.ts",
+        "dist/types/parts/water/ocean.d.ts",
+        "dist/types/parts/particles/render.d.ts",
+      ]) {
+        expect(readFileSync(resolve(ROOT, rel), "utf8")).not.toContain(".hull?");
+      }
+      symlinkSync(resolve(ROOT, "node_modules/@hull-lang/sdk"), join(tmpDir, "node_modules", "@hull-lang", "sdk"), "dir");
+      symlinkSync(resolve(ROOT, "node_modules/@webgpu"), join(tmpDir, "node_modules", "@webgpu"), "dir");
+      mkdirSync(join(tmpDir, "src"), { recursive: true });
+      writeFileSync(
+        join(tmpDir, "src", "consumer.ts"),
+        [
+          'import { createSkyPass, skyShader } from "@hull-lang/engine/parts/atmosphere/sky";',
+          'import { createOceanPass, readWaveParamsFromSlab } from "@hull-lang/engine/parts/water/ocean";',
+          'import { createParticleRenderPass } from "@hull-lang/engine/parts/particles/render";',
+          'import { cameraRigFromSlab } from "@hull-lang/engine/core/render/camera";',
+          "export const refs = [createSkyPass, skyShader, createOceanPass, readWaveParamsFromSlab, createParticleRenderPass, cameraRigFromSlab];",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        join(tmpDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: false,
+            types: ["@webgpu/types"],
+          },
+          include: ["src/consumer.ts"],
+        }),
+        "utf8",
+      );
+      const tscProc = Bun.spawnSync([TSC_BIN, "-p", join(tmpDir, "tsconfig.json")], {
+        cwd: tmpDir,
+        env: HULL_ENV,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(tscProc.exitCode).toBe(0);
+
+      // Verify README Quickstart .config.hull + use "@hull-lang/engine/core/slab.hull" passes hull check
+      writeFileSync(
+        join(tmpDir, ".config.hull"),
+        [
+          "config {",
+          "  strict: true",
+          "  packages {",
+          '    "@hull-lang/engine": "./node_modules/@hull-lang/engine"',
+          "  }",
+          "  layers {",
+          '    layer my_game { dir: "src", allow: ["self", "@hull-lang/engine"] }',
+          "  }",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        join(tmpDir, "src", "game.hull"),
+        'use "@hull-lang/engine/core/slab.hull"\nuse "@hull-lang/engine/core/physics.hull"\npub action reset_game(s: u32) {\n  core_reset_slab(s, 0.016666668)\n}\n',
+        "utf8",
+      );
+      const hullProc = Bun.spawnSync([HULL_BIN, "check", "src/game.hull"], {
+        cwd: tmpDir,
+        env: HULL_ENV,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(hullProc.exitCode).toBe(0);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

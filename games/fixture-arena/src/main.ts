@@ -7,7 +7,7 @@ import {
   type FixedStepAccumulator,
 } from "../../../core/host/fixed_step";
 import { KeyboardState } from "../../../core/host/input_devices";
-import { createSlabRuntime, type SlabRuntime } from "../../../core/host/runtime";
+import { createSlabRuntime, instantiateHullProgram, type SlabRuntime } from "../../../core/host/runtime";
 import * as arenaMod from "../arena.hull?wasm";
 import { ArenaRenderer, createArenaRenderer } from "./render.ts";
 
@@ -17,6 +17,7 @@ export interface FixtureArenaSessionOptions {
   readonly seed?: number;
   readonly hz?: number;
   readonly maxSubsteps?: number;
+  readonly existingProgram?: ArenaProgram;
 }
 
 export interface FixtureArenaSession {
@@ -39,7 +40,7 @@ export function createFixtureArenaSession(
   const initialSeed = (opts.seed ?? 42) >>> 0;
   const hz = opts.hz ?? 60;
   const fixedDt = 1 / hz;
-  const runtime = createSlabRuntime<ArenaProgram>(arenaMod);
+  const runtime = createSlabRuntime<ArenaProgram>(arenaMod, opts.existingProgram);
   const accumulator = createFixedStepAccumulator({
     hz,
     maxSubsteps: opts.maxSubsteps ?? 4,
@@ -120,9 +121,11 @@ export async function mountFixtureArena(
 ): Promise<MountedFixtureArena> {
   const gpuOpts = opts.signal !== undefined ? { signal: opts.signal } : {};
   const gpu = await createGpuContext(canvas, gpuOpts);
-  const session = createFixtureArenaSession(
-    opts.seed !== undefined ? { seed: opts.seed } : {},
-  );
+  const existingProgram = await instantiateHullProgram(arenaMod);
+  const session = createFixtureArenaSession({
+    ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+    existingProgram,
+  });
 
   const initialSize = gpu.resize();
   let renderer: ArenaRenderer;

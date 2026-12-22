@@ -45,9 +45,9 @@ fn pack_cove_obs(sim_t: f32) {
   let dz = CoveState.beacon_z[0] - bz
   let dist = sqrt(dx * dx + dz * dz)
   let amp = WaveParams.amp_scale[0]
-  let wh = wave_height(bx, bz, sim_t, amp)
-  let wnx = wave_normal_x(bx, bz, sim_t, amp)
-  let wnz = wave_normal_z(bx, bz, sim_t, amp)
+  let wh = wave_height_params(bx, bz, sim_t, amp)
+  let wnx = wave_normal_x_params(bx, bz, sim_t, amp)
+  let wnz = wave_normal_z_params(bx, bz, sim_t, amp)
   let clear = clearance_at(bx, by, bz, 1.2)
 
   AgentObs.obs[0] = clamp(bx / 32.0, -1.0, 1.0)
@@ -396,6 +396,7 @@ pub action step_tick() effects pure {
   sync_buoy_collider()
 
   // Emit rising underwater bubbles below y = -4.0 (y = -12.0, vy = +2.5)
+  // plus visible surface spray above y = 0.0 so both compute survival & rendering are exercised.
   let r1 = core_rand_f32() - 0.5
   let r2 = core_rand_f32() - 0.5
   push_vfx(
@@ -408,6 +409,17 @@ pub action step_tick() effects pure {
     r2 * 0.2,
     0.28,
     u32(4294959240)
+  )
+  push_vfx(
+    u32(0),
+    Buoy.x[0] + r2 * 1.2,
+    Buoy.y[0] + 0.8,
+    Buoy.z[0] + r1 * 1.2,
+    r2 * 0.4,
+    1.8,
+    r1 * 0.4,
+    0.45,
+    u32(4294967295)
   )
 
   // Pack normalized RL observations and update episode telemetry

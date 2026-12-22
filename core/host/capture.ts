@@ -8,6 +8,11 @@ export interface CaptureCommand {
   readonly axisY: number;
   readonly aimYaw: number;
   readonly buttons: number;
+  readonly lookX?: number;
+  readonly lookY?: number;
+  readonly aimPitch?: number;
+  readonly triggerL?: number;
+  readonly triggerR?: number;
 }
 
 export interface CaptureEnvelope {
@@ -45,6 +50,11 @@ export class RollingCommandTape {
   private readonly axisYBuf: Float32Array;
   private readonly aimYawBuf: Float32Array;
   private readonly btnBuf: Uint32Array;
+  private readonly lookXBuf: Float32Array;
+  private readonly lookYBuf: Float32Array;
+  private readonly aimPitchBuf: Float32Array;
+  private readonly triggerLBuf: Float32Array;
+  private readonly triggerRBuf: Float32Array;
   private head = 0;
   private count = 0;
 
@@ -59,6 +69,11 @@ export class RollingCommandTape {
     this.axisYBuf = new Float32Array(capacity);
     this.aimYawBuf = new Float32Array(capacity);
     this.btnBuf = new Uint32Array(capacity);
+    this.lookXBuf = new Float32Array(capacity);
+    this.lookYBuf = new Float32Array(capacity);
+    this.aimPitchBuf = new Float32Array(capacity);
+    this.triggerLBuf = new Float32Array(capacity);
+    this.triggerRBuf = new Float32Array(capacity);
   }
 
   record(
@@ -68,6 +83,11 @@ export class RollingCommandTape {
     axisY: number,
     aimYaw: number,
     buttons: number,
+    lookX = 0,
+    lookY = 0,
+    aimPitch = 0,
+    triggerL = 0,
+    triggerR = 0,
   ): void {
     const i = this.head;
     this.tickBuf[i] = tick >>> 0;
@@ -76,6 +96,11 @@ export class RollingCommandTape {
     this.axisYBuf[i] = axisY;
     this.aimYawBuf[i] = aimYaw;
     this.btnBuf[i] = buttons >>> 0;
+    this.lookXBuf[i] = lookX;
+    this.lookYBuf[i] = lookY;
+    this.aimPitchBuf[i] = aimPitch;
+    this.triggerLBuf[i] = triggerL;
+    this.triggerRBuf[i] = triggerR;
     this.head = (i + 1) % this.capacity;
     if (this.count < this.capacity) this.count += 1;
   }
@@ -90,6 +115,11 @@ export class RollingCommandTape {
     const start = (this.head - this.count + this.capacity) % this.capacity;
     for (let k = 0; k < this.count; k++) {
       const idx = (start + k) % this.capacity;
+      const lx = this.lookXBuf[idx] ?? 0;
+      const ly = this.lookYBuf[idx] ?? 0;
+      const ap = this.aimPitchBuf[idx] ?? 0;
+      const tl = this.triggerLBuf[idx] ?? 0;
+      const tr = this.triggerRBuf[idx] ?? 0;
       out.push({
         tick: this.tickBuf[idx] ?? 0,
         slot: this.slotBuf[idx] ?? 0,
@@ -97,6 +127,11 @@ export class RollingCommandTape {
         axisY: this.axisYBuf[idx] ?? 0,
         aimYaw: this.aimYawBuf[idx] ?? 0,
         buttons: this.btnBuf[idx] ?? 0,
+        ...(lx !== 0 ? { lookX: lx } : {}),
+        ...(ly !== 0 ? { lookY: ly } : {}),
+        ...(ap !== 0 ? { aimPitch: ap } : {}),
+        ...(tl !== 0 ? { triggerL: tl } : {}),
+        ...(tr !== 0 ? { triggerR: tr } : {}),
       });
     }
     return out;

@@ -11,7 +11,7 @@ import { createCoreRenderTargets, destroyCoreRenderTargets, type CoreRenderTarge
 import { createSkyPass, type SkyPass } from "../../../parts/atmosphere/sky";
 import { createGpuParticlePool, type GpuParticlePool } from "../../../parts/particles/pool";
 import { createParticleRenderPass, type ParticleRenderPass } from "../../../parts/particles/render";
-import { createOceanPass, type OceanPass } from "../../../parts/water/ocean";
+import { createOceanPass, readWaveParamsFromSlab, type OceanPass, type SlabWaveParamsView } from "../../../parts/water/ocean";
 import { HULL_LAYOUT } from "../cove.hull?wasm";
 
 const CLEAR_COLOR: GPUColorDict = { r: 0.46, g: 0.70, b: 0.96, a: 1.0 };
@@ -20,6 +20,7 @@ export interface CoveProgramLike extends HullMemoryProgramLike {
   readonly tables: {
     readonly Clock: { readonly tick: Uint32Array; readonly sim_dt: Float32Array; readonly sim_time: Float32Array };
     readonly Camera: SlabCameraView;
+    readonly WaveParams?: SlabWaveParamsView;
     readonly VfxSpawns: {
       readonly len: number; readonly vfx_id: Uint32Array; readonly scale: Float32Array;
       readonly x: Float32Array; readonly y: Float32Array; readonly z: Float32Array;
@@ -185,7 +186,10 @@ export function createCoveRenderer(opts: CoveRendererOptions): CoveRenderer {
       const dt = frameOpts?.dt ?? (prog.tables.Clock.sim_dt[0] ?? 1 / 60);
       drainVfxSpawns(prog);
 
-      oceanPass.update(viewProjMat, camPos, simTime);
+      oceanPass.update(
+        viewProjMat, camPos, simTime,
+        prog.tables.WaveParams !== undefined ? readWaveParamsFromSlab(prog.tables.WaveParams) : undefined,
+      );
       skyPass.update(invViewProjMat, camPos, simTime);
       particlePass.update(viewProjMat, camBasis);
 
