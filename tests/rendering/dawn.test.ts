@@ -10,6 +10,7 @@ import {
   compileHullFile,
   installGpuLeakGuard,
   requestDawnDevice,
+  resolveHullBin,
   type DawnAdapterLike,
   type GpuLeakGuardHandle,
 } from "@hull-lang/vite";
@@ -17,15 +18,22 @@ import { createServer, type ViteDevServer } from "vite";
 import type { ArenaProgramLike, ArenaRenderer, ArenaRendererOptions } from "../../games/fixture-arena/src/render.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../hull/zig-out/bin/hull");
+const SIBLING_HULL = resolve(ROOT, "../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env.HULL_BIN ?? (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ROOT));
 function makeHullEnv(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) out[k] = v;
   out["HULL_BIN"] = HULL_BIN;
-  out["HULL_NO_DOWNLOAD"] = "1";
   return out;
 }
 const HULL_ENV = makeHullEnv();
+const DAWN_CANDIDATES = [
+  ...(process.env.DAWN_WEBGPU_PATH ? [resolve(process.env.DAWN_WEBGPU_PATH)] : []),
+  resolve(ROOT, "node_modules/webgpu/index.js"),
+  resolve(ROOT, "../hull-cosmos/node_modules/webgpu/index.js"),
+];
+const HAS_DAWN_MODULE = DAWN_CANDIDATES.some((p) => existsSync(p));
 const TEX_COPY_SRC = 0x01;
 const TEX_RENDER_ATTACHMENT = 0x10;
 const BUF_MAP_READ = 0x0001;
@@ -61,11 +69,7 @@ function isGpuDevice(v: unknown): v is GPUDevice {
 }
 
 async function acquireDawnDeviceWithTimestamps(): Promise<GPUDevice> {
-  const candidates = [
-    ...(process.env.DAWN_WEBGPU_PATH ? [resolve(process.env.DAWN_WEBGPU_PATH)] : []),
-    resolve(ROOT, "node_modules/webgpu/index.js"),
-    resolve(ROOT, "../hull-cosmos/node_modules/webgpu/index.js"),
-  ];
+  const candidates = DAWN_CANDIDATES;
   let mod: unknown = null;
   for (const p of candidates) {
     if (existsSync(p)) {
@@ -197,10 +201,11 @@ describe("Offline WGSL verification across all 7 engine .hull shader modules", (
   });
 });
 
-describe("Dawn/Metal headless WebGPU rendering & 0/0/0 leak verification", () => {
+describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
+  "Dawn/Metal headless WebGPU rendering & 0/0/0 leak verification",
+  () => {
   beforeAll(async () => {
     process.env.HULL_BIN = HULL_BIN;
-    process.env.HULL_NO_DOWNLOAD = "1";
     sharedDevice = await acquireDawnDeviceWithTimestamps();
     sharedDevice.addEventListener("uncapturederror", (ev) => {
       ev.preventDefault();

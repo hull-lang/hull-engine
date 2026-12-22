@@ -1,7 +1,6 @@
 // Architectural layer boundary, provenance, zero-WGSL, and zero-UI-framework contract tests.
 
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,9 +15,12 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { resolveHullBin } from "@hull-lang/vite";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../hull/zig-out/bin/hull");
+const SIBLING_HULL = resolve(ROOT, "../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env.HULL_BIN ?? (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ROOT));
 const TSC_BIN = resolve(ROOT, "node_modules/.bin/tsc");
 function makeHullEnv(): Record<string, string> {
   const out: Record<string, string> = {};
@@ -26,14 +28,9 @@ function makeHullEnv(): Record<string, string> {
     if (v !== undefined) out[k] = v;
   }
   out["HULL_BIN"] = HULL_BIN;
-  out["HULL_NO_DOWNLOAD"] = "1";
   return out;
 }
 const HULL_ENV = makeHullEnv();
-
-function sha256File(absPath: string): string {
-  return createHash("sha256").update(readFileSync(absPath)).digest("hex");
-}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -86,23 +83,21 @@ describe("Repository invariants & package provenance", () => {
     }
   });
 
-  test("SHA-256 provenance matches sibling ../hull/js/{hull-sdk,hull-vite}/dist/index.js", () => {
-    const pairs = [
-      {
-        installed: resolve(ROOT, "node_modules/@hull-lang/sdk/dist/index.js"),
-        sibling: resolve(ROOT, "../hull/js/hull-sdk/dist/index.js"),
-      },
-      {
-        installed: resolve(ROOT, "node_modules/@hull-lang/vite/dist/index.js"),
-        sibling: resolve(ROOT, "../hull/js/hull-vite/dist/index.js"),
-      },
-    ];
-    for (const { installed, sibling } of pairs) {
-      expect(existsSync(installed)).toBe(true);
-      if (existsSync(sibling)) {
-        expect(sha256File(installed)).toBe(sha256File(sibling));
+  test("installed @hull-lang/sdk and @hull-lang/vite resolve cleanly with zero file:/workspace: deps", () => {
+    const raw: unknown = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    expect(isRecord(raw)).toBe(true);
+    if (!isRecord(raw)) return;
+    for (const sec of ["dependencies", "devDependencies", "peerDependencies"]) {
+      const deps = raw[sec];
+      if (!isRecord(deps)) continue;
+      for (const [, spec] of Object.entries(deps)) {
+        if (typeof spec === "string") {
+          expect(spec.startsWith("file:") || spec.startsWith("workspace:")).toBe(false);
+        }
       }
     }
+    expect(existsSync(resolve(ROOT, "node_modules/@hull-lang/sdk/dist/index.js"))).toBe(true);
+    expect(existsSync(resolve(ROOT, "node_modules/@hull-lang/vite/dist/index.js"))).toBe(true);
   });
 
   test("package.json exports .hull files before .ts wildcards and ships publishable dist/types/*.d.ts", () => {

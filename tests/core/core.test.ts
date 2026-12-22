@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveHullBin } from "@hull-lang/vite";
 import { runInspectCli } from "../../core/host/inspect.ts";
 import { saveCapture, type CaptureEnvelope } from "../../core/host/capture.ts";
 import { restoreSlab, snapshotSlab, type RichHullLayout } from "../../core/host/slab_codec.ts";
@@ -33,12 +34,13 @@ import * as coveMod from "../../dist/sunny-cove/program.js";
 import * as mlpMod from "../../dist/mlp/program.js";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const HULL_BIN = process.env.HULL_BIN ?? resolve(ROOT, "../hull/zig-out/bin/hull");
+const SIBLING_HULL = resolve(ROOT, "../hull/zig-out/bin/hull");
+const HULL_BIN =
+  process.env.HULL_BIN ?? (existsSync(SIBLING_HULL) ? SIBLING_HULL : resolveHullBin(ROOT));
 function makeHullEnv(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) out[k] = v;
   out["HULL_BIN"] = HULL_BIN;
-  out["HULL_NO_DOWNLOAD"] = "1";
   return out;
 }
 const HULL_ENV = makeHullEnv();
