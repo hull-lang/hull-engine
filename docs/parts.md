@@ -72,8 +72,10 @@ Games that need custom water overlays (targeting rings, shoreline foam, caustics
 ## GPU Particles (`parts/particles/`)
 
 ### Compute Pool (`parts/particles/pool.ts` & `pool.hull`)
-`createGpuParticlePool` maintains a power-of-two `gpu hull VfxParticles` storage slab, stages only newly spawned contiguous ring slices, and steps all particles on the GPU via `dispatchCoalescedCompute`.
+`createGpuParticlePool` maintains a power-of-two `gpu hull VfxParticles` storage slab, stages only newly spawned contiguous ring slices, and steps all particles on the GPU via `dispatchCoalescedCompute`. `parts/particles/pool.hull` annotates `step_particles` with Hull 0.9.0 `@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1, 4])`:
 
+- **`createGpuParticlePool(opts)`** stays synchronous and zero-cost, dispatching with `TUNE_SPACES.step_particles` defaults.
+- **`await createTunedGpuParticlePool({ device, ..., tune })`** autotunes `step_particles` over `(workgroup, items, vec)` against isolated scratch GPU buffers via `@hull-lang/sdk`'s `tuneComputeKernel`, destroys all scratch buffers with `0/0/0` GPU leaks, and returns a live `TunedGpuParticlePool` (`pool.tuneResult`) wired to the winning pipeline and dispatch dimensions.
 - **`killY`** defaults to `null` (disabled) so caves, submarines, and lower-half 3D worlds keep particles alive at any negative `Y`. Pass a finite number (or call `pool.setKillY(-4.0)`) to enable a kill plane.
 - **`windCoupling`** (default `0.35`) and **`maxWindCoupling`** (default `0.75`) configure wind advection per pool.
 

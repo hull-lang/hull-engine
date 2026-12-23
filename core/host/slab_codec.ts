@@ -2,6 +2,8 @@
 
 import {
   migrateHullSlab,
+  type CpuTuneConfig,
+  type HullCpuTuneSpace,
   type HullSlabColumnLayoutLike,
   type HullSlabLayoutLike,
   type HullSlabMigrationResult,
@@ -37,11 +39,15 @@ export interface RichHullLayout extends HullSlabLayoutLike {
 export interface HullProgramBase {
   readonly memory: WebAssembly.Memory;
   readonly disposed: boolean;
+  readonly exports?: Readonly<Record<string, unknown>>;
+  setTuneConfig?(fnName: string, tile: number, unroll: number): void;
+  getTuneConfig?(fnName: string): CpuTuneConfig;
   dispose(): void;
 }
 
 export interface HullProgramModuleLike<TProg extends HullProgramBase = HullProgramBase> {
   readonly HULL_LAYOUT: RichHullLayout;
+  readonly HULL_TUNE_SPACES?: Readonly<Record<string, HullCpuTuneSpace>>;
   readonly createProgram: (memory?: WebAssembly.Memory) => TProg;
   readonly createProgramStreaming?: (
     url: string,

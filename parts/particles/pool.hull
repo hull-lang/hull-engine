@@ -24,6 +24,7 @@ uniform hull VfxStepUniforms[1] {
   dt_env: Vec4
 }
 
+@tune(workgroup: [32, 64, 128, 256], items: [1, 2, 4], vec: [1, 4])
 @compute(64)
 fn step_particles(i: u32, u: VfxStepUniforms, p: mut VfxParticles) {
   if i >= u32(p.cap) or f32(i) >= u.counts.x {
