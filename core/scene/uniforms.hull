@@ -1,0 +1,25 @@
+// Canonical 256-byte (64 f32) std140 SceneUniforms block shared across engine render passes.
+// Fields are in Hull's canonical alphabetical order so WGSL and TypeScript offsets match byte-for-byte.
+
+uniform hull SceneUniforms[1] {
+  // rgb: ambient ground bounce color, w: fog end distance
+  ambient_ground_fog_end: Vec4
+  // rgb: ambient sky hemisphere color, w: fog start distance
+  ambient_sky_fog_start: Vec4
+  // xyz: world camera position, w: elapsed time (seconds)
+  cam_pos_time: Vec4
+  // rgb: fog scatter color, w: fog density (>= 0)
+  fog_color_density: Vec4
+  // Column-major inverse view-projection matrix (bytes 64..127)
+  inv_view_proj: Mat4
+  // rgb: key directional light color, w: exposure multiplier
+  key_color_exposure: Vec4
+  // xyz: unit vector toward key light (shader L convention), w: key light intensity
+  key_dir_intensity: Vec4
+  // xyz: occlusion grid world origin, w: occlusion grid cell size (0 = disabled)
+  occlusion_origin_cell: Vec4
+  // Column-major view-projection matrix (bytes 176..239)
+  view_proj: Mat4
+  // xyz: world wind velocity vector, w: rim light intensity
+  wind_rim_intensity: Vec4
+}
