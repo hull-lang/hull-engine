@@ -126,10 +126,12 @@ describe("templates/game static hygiene & line budgets", () => {
     for (const abs of hullFiles) expect(readFileSync(abs, "utf8").split("\n").length).toBeLessThan(500);
   });
 
-  test("package.json has zero UI framework deps and locks engine/sdk/vite ranges", () => {
+  test("package.json has zero UI framework deps, locks engine/sdk/vite ranges, and excludes templates from npm files", () => {
     const raw: unknown = JSON.parse(readFileSync(resolve(TEMPLATE_DIR, "package.json"), "utf8"));
-    expect(isRecord(raw)).toBe(true);
-    if (!isRecord(raw)) return;
+    const rootPkg: unknown = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    expect(isRecord(raw) && isRecord(rootPkg)).toBe(true);
+    if (!isRecord(raw) || !isRecord(rootPkg)) return;
+    expect(Array.isArray(rootPkg["files"]) && !rootPkg["files"].includes("templates/")).toBe(true);
     for (const sec of ["dependencies", "devDependencies", "peerDependencies"]) {
       const deps = raw[sec];
       if (!isRecord(deps)) continue;
@@ -138,7 +140,7 @@ describe("templates/game static hygiene & line budgets", () => {
       }
     }
     const deps = raw["dependencies"], devDeps = raw["devDependencies"];
-    expect(isRecord(deps) && deps["@hull-lang/engine"]).toBe("^0.3.0");
+    expect(isRecord(deps) && deps["@hull-lang/engine"]).toBe(`^${String(rootPkg["version"])}`);
     expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.8.0");
     expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.8.0");
   });
@@ -299,13 +301,13 @@ describe("templates/game live compiler, determinism, layer, controls & GPU verif
         rawProg.actions.reset_game(42, 1 / 60);
         rawRend.renderFrame(rawProg, target.createView(), W, H, { alpha: 1.0 });
         const f0 = await readPixel(target);
-        // Run a 2-tick substep and intercept SceneU writeBuffer to verify exact T-1 -> T camera lerp
+        // Run a 2-tick substep and intercept SceneUniforms (256B) writeBuffer to verify exact T-1 -> T camera lerp
         for (let i = 0; i < 6; i++) rawProg.actions.step_game_scripted();
         let capturedCamX = Number.NaN;
         const origWrite = device.queue.writeBuffer.bind(device.queue);
         device.queue.writeBuffer = (buf, bufOff, data, dataOff, size) => {
-          if (size === 112 && data instanceof ArrayBuffer && typeof dataOff === "number") {
-            capturedCamX = new Float32Array(data, dataOff, 4)[0] ?? Number.NaN;
+          if (size === 256 && data instanceof ArrayBuffer && typeof dataOff === "number") {
+            capturedCamX = new Float32Array(data, dataOff, 12)[8] ?? Number.NaN;
           }
           origWrite(buf, bufOff, data, dataOff, size);
         };
@@ -321,25 +323,24 @@ describe("templates/game live compiler, determinism, layer, controls & GPU verif
           if ((f0[i] ?? 0) + (f0[i + 1] ?? 0) + (f0[i + 2] ?? 0) > 45) nonBlack++;
           if (Math.abs((f0[i] ?? 0) - (f1[i] ?? 0)) > 8) diff++;
         }
-        expect(nonBlack).toBeGreaterThan(200);
-        expect(diff).toBeGreaterThan(20);
+        expect([nonBlack > 200, diff > 20]).toEqual([true, true]);
         await device.queue.onSubmittedWorkDone();
-      } finally {
-        rawRend.dispose(); rawRend.dispose(); target.destroy(); rawProg.dispose();
-      }
+      } finally { rawRend.dispose(); rawRend.dispose(); target.destroy(); rawProg.dispose(); }
       expect(gpuErrors).toEqual([]);
       expect(guard.getStats()).toMatchObject({ liveBuffers: 0, liveTextures: 0, msaaStoreViolations: 0 });
       const origCreateBuffer = device.createBuffer.bind(device);
       let calls = 0;
-      device.createBuffer = (desc: GPUBufferDescriptor): GPUBuffer => {
-        if (++calls === 3) throw new Error("injected-buffer-failure");
-        return origCreateBuffer(desc);
-      };
+      device.createBuffer = (d: GPUBufferDescriptor): GPUBuffer => { if (++calls === 3) throw new Error("injected-buffer-failure"); return origCreateBuffer(d); };
       try { expect(() => createGameRendererFn({ device, targetFormat: "rgba8unorm" })).toThrow("injected-buffer-failure"); }
       finally { device.createBuffer = origCreateBuffer; }
+      const meshMod: unknown = await server.ssrLoadModule("/src/assets/meshes.ts");
+      const ttMod: unknown = await server.ssrLoadModule("@hull-lang/engine/core/assets/turntable");
+      expect(isRecord(meshMod) && typeof meshMod["createStarterCatalog"] === "function" && isRecord(ttMod) && typeof ttMod["renderAssetSheet"] === "function").toBe(true);
+      if (isRecord(meshMod) && typeof meshMod["createStarterCatalog"] === "function" && isRecord(ttMod) && typeof ttMod["renderAssetSheet"] === "function") {
+        const sheet: unknown = await ttMod["renderAssetSheet"](device, meshMod["createStarterCatalog"](), { tileWidth: 48, tileHeight: 48 });
+        expect(isRecord(sheet) && Array.isArray(sheet["tiles"]) && sheet["tiles"].length === 16).toBe(true);
+      }
       expect(guard.getStats()).toMatchObject({ liveBuffers: 0, liveTextures: 0, msaaStoreViolations: 0 });
-    } finally {
-      await server?.close(); guard?.dispose(); device?.destroy(); rmSync(tmpDir, { recursive: true, force: true });
-    }
+    } finally { await server?.close(); guard?.dispose(); device?.destroy(); rmSync(tmpDir, { recursive: true, force: true }); }
   }, 30_000);
 });

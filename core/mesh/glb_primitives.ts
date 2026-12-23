@@ -32,6 +32,7 @@ export interface GlbSubmesh {
   readonly materialIndex: number;
   readonly partId: number;
   readonly lodLevel: number;
+  readonly lodGroup?: string;
   readonly skinIndex: number;
   readonly positions: Float32Array;
   readonly normals: Float32Array;
@@ -45,6 +46,8 @@ export interface GlbSubmesh {
   readonly indexCount: number;
   readonly aabbMin: readonly [number, number, number];
   readonly aabbMax: readonly [number, number, number];
+  readonly localAabbMin: readonly [number, number, number];
+  readonly localAabbMax: readonly [number, number, number];
 }
 
 export interface BuildSubmeshContext {
@@ -54,6 +57,7 @@ export interface BuildSubmeshContext {
   readonly effectiveName: string;
   readonly partId: number;
   readonly lodLevel: number;
+  readonly lodGroup: string | undefined;
   readonly materials: readonly GlbMaterial[];
   readonly skins: readonly GlbSkin[];
   readonly maxIndex16: boolean;
@@ -216,9 +220,13 @@ export function buildNodeSubmeshes(ctx: BuildSubmeshContext, out: GlbSubmesh[]):
 
     let minX = vc > 0 ? Infinity : 0, minY = vc > 0 ? Infinity : 0, minZ = vc > 0 ? Infinity : 0;
     let maxX = vc > 0 ? -Infinity : 0, maxY = vc > 0 ? -Infinity : 0, maxZ = vc > 0 ? -Infinity : 0;
+    let lMinX = vc > 0 ? Infinity : 0, lMinY = vc > 0 ? Infinity : 0, lMinZ = vc > 0 ? Infinity : 0;
+    let lMaxX = vc > 0 ? -Infinity : 0, lMaxY = vc > 0 ? -Infinity : 0, lMaxZ = vc > 0 ? -Infinity : 0;
 
     for (let i = 0; i < vc; i++) {
       let px = pos3[i * 3] ?? 0, py = pos3[i * 3 + 1] ?? 0, pz = pos3[i * 3 + 2] ?? 0;
+      if (px < lMinX) lMinX = px; if (py < lMinY) lMinY = py; if (pz < lMinZ) lMinZ = pz;
+      if (px > lMaxX) lMaxX = px; if (py > lMaxY) lMaxY = py; if (pz > lMaxZ) lMaxZ = pz;
       let nx = norm3[i * 3] ?? 0, ny = norm3[i * 3 + 1] ?? 1, nz = norm3[i * 3 + 2] ?? 0;
       if (bakeWorld) {
         const wx = (wm[0] ?? 1) * px + (wm[4] ?? 0) * py + (wm[8] ?? 0) * pz + (wm[12] ?? 0);
@@ -266,13 +274,16 @@ export function buildNodeSubmeshes(ctx: BuildSubmeshContext, out: GlbSubmesh[]):
     out.push({
       name: prims.length > 1 ? `${effectiveName}_p${p}` : effectiveName,
       nodeName: effectiveName, nodeIndex: node.index, meshIndex: node.meshIndex, primitiveIndex: p,
-      materialIndex: matIdx ?? -1, partId, lodLevel, skinIndex: node.skinIndex,
+      materialIndex: matIdx ?? -1, partId, lodLevel,
+      ...(ctx.lodGroup !== undefined ? { lodGroup: ctx.lodGroup } : {}),
+      skinIndex: node.skinIndex,
       positions, normals, uvsColors, indices,
       ...(uv1 !== undefined ? { uvs1: uv1 } : {}),
       ...(tangents !== undefined ? { tangents } : {}),
       ...(joints !== undefined ? { joints } : {}),
       ...(weights !== undefined ? { weights } : {}),
       vertexCount: vc, indexCount: indices.length, aabbMin: [minX, minY, minZ], aabbMax: [maxX, maxY, maxZ],
+      localAabbMin: [lMinX, lMinY, lMinZ], localAabbMax: [lMaxX, lMaxY, lMaxZ],
     });
   }
 }

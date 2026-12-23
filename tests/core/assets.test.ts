@@ -69,7 +69,7 @@ function makeTriGlb(extra?: { readonly extraPrim?: boolean; readonly withImage?:
     accessors: [{ bufferView: 0, byteOffset: 0, componentType: 5126, count: 3, type: "VEC3" }, { bufferView: 0, byteOffset: 12, componentType: 5126, count: 3, type: "VEC3" }, { bufferView: 1, byteOffset: 0, componentType: 5123, count: 3, type: "SCALAR" }],
     meshes: [{ name: "banner", primitives: extra?.extraPrim ? [prim, prim] : [prim] }],
     ...(extra?.translateY !== undefined ? { nodes: [{ mesh: 0, translation: [0, extra.translateY, 0] }] } : {}),
-    ...(extra?.withImage ? { images: [{ uri: "albedo.png" }] } : {}),
+    ...(extra?.withImage ? { images: [{ mimeType: "image/jpeg", uri: "data:image/jpeg;base64,/9j/4AAQ" }] } : {}),
   }));
   const jsonPad = (jsonRaw.byteLength + 3) & ~3, binPad = (bin.byteLength + 3) & ~3, total = 28 + jsonPad + binPad;
   const out = new Uint8Array(new ArrayBuffer(total)), hdr = new DataView(out.buffer);
@@ -104,9 +104,11 @@ describe("AssetCatalog, fail-closed cooker, contact sheet & pure-TS PNG", () => 
     expect(catalog.get("hero").animations).toEqual(["idle", "run"]);
     expect(catalog.byTag("prop").map((a) => a.id)).toEqual(["crate", "flag"]);
     expect(() => createAssetCatalog([{ id: "raw_bad", source: { kind: "procedural", mesh: makeBoxMesh("a", 1, 1, 1) }, poses: [{ name: "x" }, { name: "x" }] }])).toThrow(/duplicate pose name/);
-    expect(() => createAssetCatalog([defineAsset({ id: "mp", source: { kind: "glb", bytes: makeTriGlb({ extraPrim: true }) } })])).toThrow(/2 primitives/);
-    expect(() => createAssetCatalog([defineAsset({ id: "lines", source: { kind: "glb", bytes: makeTriGlb({ mode: 1 }) } })])).toThrow(/not TRIANGLES/);
-    expect(() => createAssetCatalog([defineAsset({ id: "xform", source: { kind: "glb", bytes: makeTriGlb({ translateY: 5 }) } })])).toThrow(/non-identity transform/);
+    const mpCat = createAssetCatalog([defineAsset({ id: "mp", source: { kind: "glb", bytes: makeTriGlb({ extraPrim: true }) } })]);
+    const xfCat = createAssetCatalog([defineAsset({ id: "xform", source: { kind: "glb", bytes: makeTriGlb({ translateY: 5 }) } })]);
+    expect([mpCat.get("mp").mesh.indices.length, xfCat.get("xform").mesh.positions[1]]).toEqual([6, 5]);
+    expect(() => createAssetCatalog([defineAsset({ id: "lines", source: { kind: "glb", bytes: makeTriGlb({ mode: 1 }) } })])).toThrow(/TRIANGLES|primitive mode/i);
+    expect(() => createAssetCatalog([defineAsset({ id: "mp_leg", source: { kind: "glb", bytes: makeTriGlb({ extraPrim: true }), parseOptions: { meshIndex: 0 } } })])).toThrow(/2 primitives/);
     expect(() => createAssetCatalog([defineAsset({ id: "dup", source: { kind: "procedural", mesh: makeBoxMesh("a", 1, 1, 1) } }), defineAsset({ id: "dup", source: { kind: "procedural", mesh: makeBoxMesh("b", 1, 1, 1) } })])).toThrow(/duplicate asset id/);
   });
 
@@ -146,11 +148,7 @@ describe("AssetCatalog, fail-closed cooker, contact sheet & pure-TS PNG", () => 
   });
 
   test("packContactSheetRgba & pure-TS encodeRgbaPng emit valid PNG signature, IHDR, and zlib scanlines", () => {
-    const mkTile = (w: number, h: number, r: number, g: number, b: number) => {
-      const rgba = new Uint8Array(w * h * 4);
-      for (let i = 0; i < rgba.length; i += 4) { rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255; }
-      return { width: w, height: h, rgba };
-    };
+    const mkTile = (w: number, h: number, r: number, g: number, b: number) => { const rgba = new Uint8Array(w * h * 4); for (let i = 0; i < rgba.length; i += 4) { rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255; } return { width: w, height: h, rgba }; };
     const sheet = packContactSheetRgba([mkTile(16, 12, 220, 40, 30), mkTile(16, 12, 30, 120, 230)], { columns: 2, padding: 2 });
     expect([sheet.width, sheet.height]).toEqual([38, 16]);
     const o0 = (2 * sheet.width + 2) * 4, o1 = (2 * sheet.width + 20) * 4;

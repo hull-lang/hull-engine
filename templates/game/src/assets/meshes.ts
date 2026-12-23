@@ -1,21 +1,29 @@
-// Layer 3 (Assets): procedural MegaBuf starter geometry kit (floor, player, pillar, beacon).
+// Layer 3 (Assets): AssetCatalog + fail-closed cookAssets over the starter geometry kit.
 //
 // Drop-in `.glb` asset hook:
-// Author or generate `.glb` meshes with external headless 3D tools (`sculta`, `hullyeah`,
-// `bonedry`, `caulker`), verify silhouettes on a turntable sheet (`renderAssetSheet` in
-// `@hull-lang/engine` v0.3.0+), then load via `parseGlb` (`@hull-lang/engine/core/mesh/glb`)
-// or `parseGlbScene` / `AssetCatalog` before packing into `buildMegaBuf([...])` —
-// `src/render/scene.hull` needs zero shader changes.
+// Author `.glb` meshes with headless 3D tools (`sculta`, `hullyeah`, `bonedry`, `caulker`),
+// register them in `createStarterCatalog()` with `source: { kind: "glb", bytes }` (parsed via
+// `parseGlbScene` with quantization, `UCX_*` colliders, materials, and animations), and inspect
+// silhouettes/poses with `renderAssetSheet` before placing them into a level.
 
 import {
-  buildMegaBuf,
+  createAssetCatalog,
+  defineAsset,
+  type AssetCatalog,
+} from "@hull-lang/engine/core/assets/catalog";
+import { cookAssets, type CookAssetsResult } from "@hull-lang/engine/core/assets/cook";
+import {
   findMeshDescriptor,
   type MegaBufBuildResult,
   type MegaBufMeshDesc,
   type MegaBufMeshInput,
 } from "@hull-lang/engine/core/mesh/codec";
 
+export type StarterAssetId = "floor" | "actor" | "pillar" | "beacon";
+
 export interface StarterMeshKit {
+  readonly catalog: AssetCatalog<StarterAssetId>;
+  readonly cooked: CookAssetsResult;
   readonly megaBuf: MegaBufBuildResult;
   readonly floor: MegaBufMeshDesc;
   readonly actor: MegaBufMeshDesc;
@@ -193,16 +201,45 @@ function requireDesc(megaBuf: MegaBufBuildResult, name: string): MegaBufMeshDesc
   return desc;
 }
 
-/** Builds the procedural starter MegaBuf kit (white vertex tints modulate `SurfaceMaterials`). */
-export function buildStarterMegaBuf(): StarterMeshKit {
+/** Registers the starter assets in a typed `AssetCatalog` ready for `cookAssets` and `renderAssetSheet`. */
+export function createStarterCatalog(): AssetCatalog<StarterAssetId> {
   const white: RgbaTuple = [255, 255, 255, 254];
-  const megaBuf = buildMegaBuf([
-    createBoxMesh("floor", 32.0, 0.5, 32.0, white),
-    createBoxMesh("actor", 1.4, 1.4, 1.8, white),
-    createBoxMesh("pillar", 2.2, 3.6, 2.2, white),
-    createBeaconMesh("beacon", 0.55, 0.85, white),
+  return createAssetCatalog([
+    defineAsset({
+      id: "floor",
+      source: { kind: "procedural", mesh: createBoxMesh("floor", 32.0, 0.5, 32.0, white) },
+      tags: ["environment", "static"],
+    }),
+    defineAsset({
+      id: "actor",
+      source: { kind: "procedural", mesh: createBoxMesh("actor", 1.4, 1.4, 1.8, white) },
+      tags: ["character", "turntable"],
+    }),
+    defineAsset({
+      id: "pillar",
+      source: { kind: "procedural", mesh: createBoxMesh("pillar", 2.2, 3.6, 2.2, white) },
+      tags: ["environment", "turntable"],
+    }),
+    defineAsset({
+      id: "beacon",
+      source: { kind: "procedural", mesh: createBeaconMesh("beacon", 0.55, 0.85, white) },
+      tags: ["prop", "turntable"],
+    }),
   ]);
+}
+
+/** Cooks the starter `AssetCatalog` under fail-closed budgets into a validated MegaBuf kit. */
+export function buildStarterMegaBuf(): StarterMeshKit {
+  const catalog = createStarterCatalog();
+  const cooked = cookAssets(catalog, {
+    maxTriangles: 512,
+    maxVertices: 512,
+    maxBoundsExtent: 40.0,
+  });
+  const { megaBuf } = cooked;
   return {
+    catalog,
+    cooked,
     megaBuf,
     floor: requireDesc(megaBuf, "floor"),
     actor: requireDesc(megaBuf, "actor"),

@@ -4,12 +4,11 @@
 
 use "@hull-lang/engine/core/slab.hull"
 use "@hull-lang/engine/core/surface.hull"
+use "@hull-lang/engine/core/scene/uniforms.hull"
 
-uniform hull SceneU[1] {
-  cam_pos: Vec4
+uniform hull FrameOpts[1] {
+  // x: encode_srgb (0/1), y: render_alpha (0..1), z/w: reserved
   flags0: Vec4
-  sun_dir: Vec4
-  view_proj: Mat4
 }
 
 gpu hull MeshVerts[512] {
@@ -43,7 +42,8 @@ fn aces_tonemap(x: Vec3, exposure: f32) -> Vec3 {
 fn vs_main(
   @builtin(vertex_index) vi: u32,
   @builtin(instance_index) ii: u32,
-  u: SceneU,
+  u: SceneUniforms,
+  fo: FrameOpts,
   t: Transforms,
   sm: SurfaceMaterials,
   mv: MeshVerts,
@@ -59,7 +59,7 @@ fn vs_main(
 
   let fl = t.flags[t_idx]
   let sc = select(0.0, t.scale[t_idx], fl != u32(0))
-  let alpha = clamp(u.sun_dir.w, 0.0, 1.0)
+  let alpha = clamp(fo.flags0.y, 0.0, 1.0)
   let pi: f32 = 3.14159265
   let tau: f32 = 6.2831853
   let prev_yaw = t.prev_yaw[t_idx]
@@ -115,7 +115,7 @@ fn vs_main(
 }
 
 @fragment
-fn fs_main(fin: VsOut, u: SceneU) -> Vec4 {
+fn fs_main(fin: VsOut, u: SceneUniforms, fo: FrameOpts) -> Vec4 {
   // Unconditional derivatives for WGSL derivative uniformity
   let gx_coord = fin.wp.x * 0.5
   let gz_coord = fin.wp.z * 0.5
@@ -129,11 +129,11 @@ fn fs_main(fin: VsOut, u: SceneU) -> Vec4 {
   let grid_col = fin.color.rgb * 1.38 + Vec3(0.03, 0.04, 0.06)
   let albedo = mix(fin.color.rgb, mix(fin.color.rgb, grid_col, grid * 0.45), floor_mask)
 
-  // Directional sun + hemisphere ambient + Blinn-Phong specular + Fresnel rim
+  // Key directional light + hemisphere ambient + Blinn-Phong specular + Fresnel rim from SceneUniforms
   let n = normalize(fin.normal)
-  let to_cam = u.cam_pos.xyz - fin.wp
+  let to_cam = u.cam_pos_time.xyz - fin.wp
   let v = to_cam / max(length(to_cam), 0.0001)
-  let sun_dir = normalize(u.sun_dir.xyz)
+  let sun_dir = normalize(u.key_dir_intensity.xyz)
   let ndl = max(dot(n, sun_dir), 0.0)
   let half_vec = sun_dir + v
   let h = half_vec / max(length(half_vec), 0.0001)
@@ -146,29 +146,28 @@ fn fs_main(fin: VsOut, u: SceneU) -> Vec4 {
   let spec = spec_tint * (pow(ndh, shininess) * mix(0.55, 0.08, rough))
 
   let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0)
-  let ambient = mix(Vec3(0.10, 0.12, 0.17), Vec3(0.32, 0.40, 0.52), hemi_t)
-  let sun_col = Vec3(1.15, 1.08, 0.98)
+  let ambient = mix(u.ambient_ground_fog_end.xyz, u.ambient_sky_fog_start.xyz, hemi_t)
+  let key_col = u.key_color_exposure.xyz * u.key_dir_intensity.w
 
   let ndv = clamp(dot(n, v), 0.0, 1.0)
-  let rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0) * (1.0 - floor_mask) * 0.42
-  let rim_col = mix(Vec3(0.42, 0.72, 0.98), albedo, 0.55) * rim
+  let rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0) * (1.0 - floor_mask) * u.wind_rim_intensity.w
+  let rim_col = mix(u.ambient_sky_fog_start.xyz * 1.4, albedo, 0.55) * rim
 
-  let lit = albedo * (ambient + sun_col * ndl) + spec + rim_col
+  let lit = albedo * (ambient + key_col * ndl) + spec + rim_col
 
-  // Distance fog
-  let dist = distance(u.cam_pos.xyz, fin.wp)
-  let fog_t = smoothstep(u.flags0.z, u.flags0.w, dist)
-  let fog_col = Vec3(0.08, 0.11, 0.16)
-  let fogged = mix(lit, fog_col, fog_t)
+  // Distance fog from SceneUniforms
+  let dist = distance(u.cam_pos_time.xyz, fin.wp)
+  let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)
+  let fogged = mix(lit, u.fog_color_density.xyz, fog_t)
 
   // ACES filmic tonemap + optional linear -> sRGB encode
-  let mapped = aces_tonemap(fogged, u.flags0.y)
+  let mapped = aces_tonemap(fogged, u.key_color_exposure.w)
   let inv_gamma: f32 = 0.45454545
   let srgb = Vec3(
     pow(clamp(mapped.x, 0.0, 1.0), inv_gamma),
     pow(clamp(mapped.y, 0.0, 1.0), inv_gamma),
     pow(clamp(mapped.z, 0.0, 1.0), inv_gamma)
   )
-  let out_rgb = mix(mapped, srgb, step(0.5, u.flags0.x))
+  let out_rgb = mix(mapped, srgb, step(0.5, fo.flags0.x))
   return Vec4(out_rgb, fin.color.a)
 }

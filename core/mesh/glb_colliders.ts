@@ -11,6 +11,8 @@ export interface GlbColliderHull {
   readonly nodeIndex: number;
   readonly aabbMin: readonly [number, number, number];
   readonly aabbMax: readonly [number, number, number];
+  readonly localAabbMin: readonly [number, number, number];
+  readonly localAabbMax: readonly [number, number, number];
   readonly vertices: Float32Array;
   readonly indices: Uint32Array;
 }
@@ -27,6 +29,8 @@ export function buildColliderHull(
   const idxChunks: Uint32Array[] = [];
   let totalVerts = 0;
   let totalIdxs = 0;
+  let lMinX = Infinity, lMinY = Infinity, lMinZ = Infinity;
+  let lMaxX = -Infinity, lMaxY = -Infinity, lMaxZ = -Infinity;
   const wm = node.worldMatrix;
   const flipWinding = mat4Determinant3x3(wm, 0) < 0;
 
@@ -41,6 +45,8 @@ export function buildColliderHull(
     const worldPos = new Float32Array(vc * 3);
     for (let i = 0; i < vc; i++) {
       const x = pos3[i * 3] ?? 0, y = pos3[i * 3 + 1] ?? 0, z = pos3[i * 3 + 2] ?? 0;
+      if (x < lMinX) lMinX = x; if (y < lMinY) lMinY = y; if (z < lMinZ) lMinZ = z;
+      if (x > lMaxX) lMaxX = x; if (y > lMaxY) lMaxY = y; if (z > lMaxZ) lMaxZ = z;
       worldPos[i * 3] = (wm[0] ?? 1) * x + (wm[4] ?? 0) * y + (wm[8] ?? 0) * z + (wm[12] ?? 0);
       worldPos[i * 3 + 1] = (wm[1] ?? 0) * x + (wm[5] ?? 1) * y + (wm[9] ?? 0) * z + (wm[13] ?? 0);
       worldPos[i * 3 + 2] = (wm[2] ?? 0) * x + (wm[6] ?? 0) * y + (wm[10] ?? 1) * z + (wm[14] ?? 0);
@@ -85,6 +91,8 @@ export function buildColliderHull(
     nodeIndex: node.index,
     aabbMin: [minX, minY, minZ],
     aabbMax: [maxX, maxY, maxZ],
+    localAabbMin: totalVerts > 0 ? [lMinX, lMinY, lMinZ] : [0, 0, 0],
+    localAabbMax: totalVerts > 0 ? [lMaxX, lMaxY, lMaxZ] : [0, 0, 0],
     vertices,
     indices,
   };
