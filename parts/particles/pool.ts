@@ -3,28 +3,28 @@
 // advances all live particles on the GPU via `dispatchCoalescedCompute` with zero per-frame allocs.
 
 import {
-  createShaderBindGroup,
   dispatchCoalescedCompute,
   type ComputeDispatchSpec,
   type ComputePassDescriptorLike,
+  type HullGpuTuneSpace,
+  type TuneComputeKernelOptions,
+  type TuneComputeKernelResult,
 } from "@hull-lang/sdk";
-import poolComputeWgsl, {
-  ENTRY_BINDINGS,
-  ENTRY_POINTS,
-  GPU_TABLES,
-  STRUCT_SIZES,
-} from "./pool.hull?compute";
+import { GPU_TABLES, STRUCT_SIZES } from "./pool.hull?compute";
+import {
+  createParticlePoolGpuResources,
+  STEP_PARTICLES_TUNE_SPACE,
+  tuneParticleStepPipeline,
+  type ParticleStepPipelineSpec,
+} from "./pool_tune.ts";
 
-const BUF_COPY_SRC = 0x0004;
-const BUF_COPY_DST = 0x0008;
-const BUF_UNIFORM = 0x0040;
-const BUF_STORAGE = 0x0080;
+export { STEP_PARTICLES_TUNE_SPACE };
+export type { HullGpuTuneSpace, TuneComputeKernelOptions, TuneComputeKernelResult };
 
-const WORKGROUP_SIZE = 64;
 const BATCH_CAPACITY = 512;
 
 // Compiler-emitted canonical byte offsets from `VfxParticlesSlab` (`GPU_TABLES.VfxParticles.columns`).
-export const PARTICLE_POOL_CAPACITY = GPU_TABLES.VfxParticles.capacity;
+export const PARTICLE_POOL_CAPACITY: number = GPU_TABLES.VfxParticles.capacity;
 if (PARTICLE_POOL_CAPACITY <= 0 || (PARTICLE_POOL_CAPACITY & (PARTICLE_POOL_CAPACITY - 1)) !== 0) {
   throw new Error(`PARTICLE_POOL_CAPACITY must be a power of 2 (got ${PARTICLE_POOL_CAPACITY})`);
 }
@@ -35,7 +35,6 @@ const COL_LIFE_OFFSET = PARTICLE_COLS.life.relOffset;
 const COL_LOOK_OFFSET = PARTICLE_COLS.look.relOffset;
 const COL_POS_RADIUS_OFFSET = PARTICLE_COLS.pos_radius.relOffset;
 const COL_VEL_DRAG_OFFSET = PARTICLE_COLS.vel_drag.relOffset;
-const EXPECTED_SLAB_BYTES = GPU_TABLES.VfxParticles.byteLength;
 
 export interface GpuParticlePoolOptions {
   readonly device: GPUDevice;
@@ -98,7 +97,18 @@ export interface GpuParticlePool {
   dispose(): void;
 }
 
-export function createGpuParticlePool(opts: GpuParticlePoolOptions): GpuParticlePool {
+export interface TunedGpuParticlePoolOptions extends GpuParticlePoolOptions {
+  readonly tune?: TuneComputeKernelOptions;
+}
+
+export interface TunedGpuParticlePool extends GpuParticlePool {
+  readonly tuneResult: TuneComputeKernelResult<GPUComputePipeline>;
+}
+
+function buildGpuParticlePool(
+  opts: GpuParticlePoolOptions,
+  prebuilt?: ParticleStepPipelineSpec,
+): GpuParticlePool {
   const { device } = opts;
   const labelPrefix = opts.label ?? "hull-particle-pool";
   const windCoupling = opts.windCoupling ?? 0.35;
@@ -108,62 +118,12 @@ export function createGpuParticlePool(opts: GpuParticlePoolOptions): GpuParticle
       ? opts.killY
       : null;
 
-  if (STRUCT_SIZES.VfxParticlesSlab !== EXPECTED_SLAB_BYTES) {
-    throw new Error(
-      `VfxParticlesSlab byte size mismatch: shader reports ${STRUCT_SIZES.VfxParticlesSlab}, expected ${EXPECTED_SLAB_BYTES}`,
-    );
-  }
-
-  const owned: GPUBuffer[] = [];
-  let particleBuffer: GPUBuffer;
-  let uniformBuffer: GPUBuffer;
-  let pipeline: GPUComputePipeline;
-  let bindGroup: GPUBindGroup;
-
-  try {
-    particleBuffer = device.createBuffer({
-      label: `${labelPrefix}-particles`,
-      size: STRUCT_SIZES.VfxParticlesSlab,
-      usage: BUF_STORAGE | BUF_COPY_DST | (opts.allowReadback ? BUF_COPY_SRC : 0),
-    });
-    owned.push(particleBuffer);
-
-    uniformBuffer = device.createBuffer({
-      label: `${labelPrefix}-step-uniforms`,
-      size: STRUCT_SIZES.VfxStepUniformsUniform,
-      usage: BUF_UNIFORM | BUF_COPY_DST,
-    });
-    owned.push(uniformBuffer);
-
-    const module = device.createShaderModule({
-      label: `${labelPrefix}-compute-shader`,
-      code: poolComputeWgsl,
-    });
-
-    pipeline = device.createComputePipeline({
-      label: `${labelPrefix}-step-pipeline`,
-      layout: "auto",
-      compute: { module, entryPoint: ENTRY_POINTS.step_particles },
-    });
-
-    bindGroup = createShaderBindGroup(
-      device,
-      pipeline,
-      ENTRY_BINDINGS.step_particles,
-      0,
-      { _tbl_VfxStepUniforms: uniformBuffer, _tbl_VfxParticles: particleBuffer },
-      { label: `${labelPrefix}-step-bg` },
-    );
-  } catch (err) {
-    for (let i = owned.length - 1; i >= 0; i--) {
-      try {
-        owned[i]?.destroy();
-      } catch {
-        // Best-effort transactional rollback
-      }
-    }
-    throw err;
-  }
+  const { particleBuffer, uniformBuffer, bindGroup, stepSpec } = createParticlePoolGpuResources(
+    device,
+    labelPrefix,
+    opts.allowReadback === true,
+    prebuilt,
+  );
 
   // Write `_len = capacity, _gen = 0` header so the compute shader's `_hull_gid.x >= _len` guard passes.
   const headerScratch = new Uint32Array([PARTICLE_POOL_CAPACITY, 0]);
@@ -178,11 +138,14 @@ export function createGpuParticlePool(opts: GpuParticlePoolOptions): GpuParticle
   const stageVelDrag = new Float32Array(BATCH_CAPACITY * 4);
   const uniformScratch = new Float32Array(STRUCT_SIZES.VfxStepUniformsUniform / 4);
 
-  const workgroupCount = Math.ceil(PARTICLE_POOL_CAPACITY / WORKGROUP_SIZE);
+  const workgroupCount = Math.max(
+    1,
+    Math.ceil(PARTICLE_POOL_CAPACITY / (stepSpec.workgroupSize * stepSpec.elementsPerInvocation)),
+  );
   const dispatchSpecs: readonly [ComputeDispatchSpec] = [
     {
       label: `${labelPrefix}-step`,
-      pipeline,
+      pipeline: stepSpec.pipeline,
       bindGroups: [bindGroup],
       workgroups: [workgroupCount, 1, 1],
     },
@@ -327,4 +290,21 @@ export function createGpuParticlePool(opts: GpuParticlePoolOptions): GpuParticle
     clear,
     dispose,
   };
+}
+
+export function createGpuParticlePool(opts: GpuParticlePoolOptions): GpuParticlePool {
+  return buildGpuParticlePool(opts);
+}
+
+/**
+ * Autotunes `step_particles` over `(workgroup, items, vec)` against isolated scratch
+ * buffers via `@hull-lang/sdk`'s `tuneComputeKernel`, then returns a live particle pool
+ * wired to the winning pipeline and dispatch dimensions with zero scratch GPU leaks.
+ */
+export async function createTunedGpuParticlePool(
+  opts: TunedGpuParticlePoolOptions,
+): Promise<TunedGpuParticlePool> {
+  const labelPrefix = opts.label ?? "hull-particle-pool";
+  const tuneResult = await tuneParticleStepPipeline(opts.device, labelPrefix, opts.tune);
+  return Object.assign(buildGpuParticlePool(opts, tuneResult), { tuneResult });
 }

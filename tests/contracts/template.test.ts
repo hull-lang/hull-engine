@@ -141,8 +141,8 @@ describe("templates/game static hygiene & line budgets", () => {
     }
     const deps = raw["dependencies"], devDeps = raw["devDependencies"];
     expect(isRecord(deps) && deps["@hull-lang/engine"]).toBe(`^${String(rootPkg["version"])}`);
-    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.8.0");
-    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.8.0");
+    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.9.0");
+    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.9.0");
   });
 });
 

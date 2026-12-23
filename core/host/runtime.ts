@@ -15,6 +15,24 @@ import {
 } from "./slab_codec.ts";
 import { diffSlabs, type DiffSlabsOptions, type SlabCellDiff } from "./slab_diff.ts";
 import { inspectAllTables, inspectTable, type InspectedTable } from "./slab_inspect.ts";
+import {
+  autotuneSlabProgram,
+  type CpuTuneConfig,
+  type HullCpuTuneSpace,
+  type SlabAutotuneOptions,
+  type TuneWasmKernelResult,
+  type TuneWasmProgramOptions,
+  type TuneWasmResult,
+} from "./slab_tune.ts";
+
+export type {
+  CpuTuneConfig,
+  HullCpuTuneSpace,
+  SlabAutotuneOptions,
+  TuneWasmKernelResult,
+  TuneWasmProgramOptions,
+  TuneWasmResult,
+};
 
 export interface TrapInfo {
   readonly func: string;
@@ -255,6 +273,20 @@ export class SlabRuntime<TProg extends HullProgramBase = HullProgramBase> {
 
   tableNames(): string[] {
     return Object.keys(this.layout.tables);
+  }
+
+  /**
+   * Autotunes all `@tune` Wasm CPU kernels declared on `this.module` in-place via
+   * `@hull-lang/sdk`'s `tuneWasmProgram` with full-slab `[0, layout.totalBytes)`
+   * snapshot/restore, regression guards, persistent caching, and clean mid-tune
+   * disposal abort (`{ aborted: true }`).
+   */
+  async autotune(
+    probeInvoke: (fnName: string, program: TProg) => void,
+    opts?: SlabAutotuneOptions,
+  ): Promise<TuneWasmResult> {
+    this.assertAlive();
+    return autotuneSlabProgram(this.program, this.module, this.layout, probeInvoke, opts);
   }
 
   dispose(): void {

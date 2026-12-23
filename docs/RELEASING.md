@@ -25,11 +25,11 @@ GitHub Release notes are generated from merged PRs via [.github/release.yml](../
    git fetch origin main
    git checkout -b release/vX.Y.Z origin/main
    ```
-3. Bump and verify the version:
+3. Bump and verify the version (including local Dawn/Metal WebGPU parity since Ubuntu CI runs without Dawn):
    ```sh
    bun run release:bump X.Y.Z
    bun run release:check X.Y.Z
-   bun run test:all
+   HULL_REQUIRE_DAWN=1 bun run test:all
    ```
 4. Open a PR titled `chore(release): vX.Y.Z` with label `release`, wait for `Build & Test (ubuntu-latest)` + `CodeQL`, and squash-merge.
 5. Tag the merged `main` commit and push the tag:

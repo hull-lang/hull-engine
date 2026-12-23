@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early beta — very unstable.** `@hull-lang/engine` is under active development. Slab layouts, presets, and TypeScript APIs may change without notice.
 
-**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)**. It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
+**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.9.0`, `@hull-lang/sdk@^0.9.0`, `@hull-lang/vite@^0.9.0`). It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
 
 Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
 
@@ -51,12 +51,12 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 ├── assets/           `AssetCatalog`, studio turntable `renderAssetSheet` (4-view & custom poses + PNG), fail-closed `cookAssets`
 ├── level/            Data-driven JSON, LDtk, and 3D GLB marker level loaders + zero-alloc slab hydration
 ├── scene/            256B std140 `SceneUniforms`, opt-in lighting palettes, transactional `SceneManager`, readability metrics
-└── host/             SlabRuntime (snapshot/fork/safeStep/diff), fixed-step loop, input devices, audio, capture, inspect CLI
+└── host/             SlabRuntime (snapshot/fork/safeStep/autotune/diff), fixed-step loop, input devices, audio, capture, inspect CLI
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
 ├── atmosphere/       Procedural sky pass (clear_day | overcast | storm | night | space) + @shared fog/tonemap
 ├── water/            4-wave @shared surface, 4-point buoyancy, drop-in ocean pass (calm | swell | storm)
-├── particles/        GPU compute particle pool (configurable killY) + default billboard/streak renderer
+├── particles/        GPU compute particle pool (`createGpuParticlePool`, `@tune` `createTunedGpuParticlePool`, configurable killY) + default renderer
 ├── nn/               Wasm SIMD128 64->64->6 MLP (18.2 KB weights), quantization, RL AgentObs/Episode tables
 └── net/              Zero-alloc SnapshotRing and RTT/jitter clock-slew NetTimingController
 
@@ -102,9 +102,13 @@ use "@hull-lang/engine/parts/water/buoyancy.hull"
 
 ```ts
 import { computeCameraViewProj, cameraRigFromSlab } from "@hull-lang/engine/core/render/camera";
+import { createSlabRuntime } from "@hull-lang/engine/core/host/runtime";
 import { createSkyPass } from "@hull-lang/engine/parts/atmosphere/sky";
 import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
+import { createTunedGpuParticlePool } from "@hull-lang/engine/parts/particles/pool";
 ```
+
+When using **Hull 0.9.0** `@tune` kernels, call `await runtime.autotune((fn, prog) => ...)` on any `SlabRuntime` for slab-safe CPU Wasm tile/unroll tuning, or `await createTunedGpuParticlePool({ device })` to autotune `step_particles` over `(workgroup, items, vec)` against isolated scratch GPU buffers with zero leaks.
 
 Declare the package path, optional per-workspace table `capacities`, and your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation and resizes engine tables at compile time without forking `@hull-lang/engine`:
 

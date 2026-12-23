@@ -151,8 +151,13 @@ describe("Repository invariants & package provenance", () => {
 
       // Verify shipped .d.ts files contain zero relative .hull? imports and pass tsc --noEmit (skipLibCheck: false)
       for (const rel of [
+        "dist/types/core/host/runtime.d.ts",
+        "dist/types/core/host/slab_codec.d.ts",
+        "dist/types/core/host/slab_tune.d.ts",
         "dist/types/parts/atmosphere/sky.d.ts",
         "dist/types/parts/water/ocean.d.ts",
+        "dist/types/parts/particles/pool.d.ts",
+        "dist/types/parts/particles/pool_tune.d.ts",
         "dist/types/parts/particles/render.d.ts",
       ]) {
         expect(readFileSync(resolve(ROOT, rel), "utf8")).not.toContain(".hull?");
@@ -163,11 +168,13 @@ describe("Repository invariants & package provenance", () => {
       writeFileSync(
         join(tmpDir, "src", "consumer.ts"),
         [
+          'import { createSlabRuntime, SlabRuntime } from "@hull-lang/engine/core/host/runtime";',
           'import { createSkyPass, skyShader } from "@hull-lang/engine/parts/atmosphere/sky";',
           'import { createOceanPass, readWaveParamsFromSlab } from "@hull-lang/engine/parts/water/ocean";',
+          'import { createGpuParticlePool, createTunedGpuParticlePool, STEP_PARTICLES_TUNE_SPACE } from "@hull-lang/engine/parts/particles/pool";',
           'import { createParticleRenderPass } from "@hull-lang/engine/parts/particles/render";',
           'import { cameraRigFromSlab } from "@hull-lang/engine/core/render/camera";',
-          "export const refs = [createSkyPass, skyShader, createOceanPass, readWaveParamsFromSlab, createParticleRenderPass, cameraRigFromSlab];",
+          "export const refs = [createSlabRuntime, SlabRuntime, createSkyPass, skyShader, createOceanPass, readWaveParamsFromSlab, createGpuParticlePool, createTunedGpuParticlePool, STEP_PARTICLES_TUNE_SPACE, createParticleRenderPass, cameraRigFromSlab];",
         ].join("\n"),
         "utf8",
       );

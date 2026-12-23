@@ -28,7 +28,9 @@ branch.dispose();
 rt.dispose();
 ```
 
-Key methods: `snapshot()`, `snapshotInto(dst)`, `restore(snap, fromLayout?)`, `fork()`, `safeStep(fn, label?)`, `readTick()`, `readCell(table, col, row)`, `writeCell(table, col, row, value)`, `inspectTable(name, limit?)`, `inspectAllTables(limit?)`, `diffWith(otherSnap, opts?)`, `dispose()`.
+Key methods: `snapshot()`, `snapshotInto(dst)`, `restore(snap, fromLayout?)`, `fork()`, `forkAsync()`, `safeStep(fn, label?)`, `autotune(probeInvoke, opts?)`, `readTick()`, `readCell(table, col, row)`, `writeCell(table, col, row, value)`, `inspectTable(name, limit?)`, `inspectAllTables(limit?)`, `diffWith(otherSnap, opts?)`, `dispose()`.
+
+- **`autotune(probeInvoke, opts?)`** delegates to `@hull-lang/sdk`'s `tuneWasmProgram` using `this.module.HULL_TUNE_SPACES` and `this.layout`, snapshotting and restoring linear memory `[0, totalBytes)` around every probe so live simulation state is bit-exact invariant. Programs without `@tune` functions remain 100% compatible (returning an empty `kernels` record).
 
 ## Fixed-Step Loop, Input, Audio & Capture
 
