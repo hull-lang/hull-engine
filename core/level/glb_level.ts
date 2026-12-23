@@ -337,3 +337,5 @@ export function extractLevelFromGlbNodes(
     solids, spawns, triggers, lights, tileLayers: [], surfaces: [], metadata: { source: "glb_nodes" },
   };
 }
+
+export { extractLevelFromGlb, type ExtractLevelFromGlbOptions } from "./glb_file.ts";

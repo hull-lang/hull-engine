@@ -81,7 +81,16 @@ Read the system guides before extending or consuming `@hull-lang/engine`:
 
 ## Quickstart
 
-### 1. Import `.hull` and `.ts` modules in your game
+### 1. Start from the 5-layer game template (optional)
+
+Copy `templates/game/` directly from this repo (kept out of the npm library tarball):
+
+```sh
+npx degit hull-lang/hull-engine/templates/game my-hull-game
+cd my-hull-game && bun install && bun run dev
+```
+
+### 2. Import `.hull` and `.ts` modules in your game
 
 `@hull-lang/vite` resolves both `.hull` and `.ts` subpaths directly from `@hull-lang/engine`:
 

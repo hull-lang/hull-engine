@@ -5,7 +5,12 @@ import {
   createGpuContext, createRenderBindGroup, createTableBuffers,
   type GpuContext, type HullMemoryProgramLike, type TableBuffersHandle,
 } from "@hull-lang/sdk";
-import { cameraRigFromSlab, computeCameraViewProj, type SlabCameraView } from "@hull-lang/engine/core/render/camera";
+import {
+  cameraRigFromSlab, computeCameraViewProj, mat4InvertInto, type SlabCameraView,
+} from "@hull-lang/engine/core/render/camera";
+import {
+  createSceneEnvironment, SCENE_UNIFORMS_FLOATS, writeSceneUniforms,
+} from "@hull-lang/engine/core/scene/environment";
 import {
   createCorePassTimer, installCoreGpuLeakGuard,
   type CorePassTimer, type GpuLeakGuardHandle,
@@ -114,13 +119,15 @@ export function createGameRenderer(opts: GameRendererOptions): GameRenderer {
   const kit = buildStarterMegaBuf();
   const cleanups: Array<() => void> = [];
   let targets: CoreRenderTargets | null = null;
-  let uniformBuf: GPUBuffer, meshVertsBuf: GPUBuffer, meshIndicesBuf: GPUBuffer;
+  let uniformBuf: GPUBuffer, frameOptsBuf: GPUBuffer, meshVertsBuf: GPUBuffer, meshIndicesBuf: GPUBuffer;
   let tableBuffers: TableBuffersHandle<"Transforms" | "SurfaceMaterials">;
   let pipeline: GPURenderPipeline, bindGroup: GPUBindGroup, passTimer: CorePassTimer;
 
   try {
-    uniformBuf = device.createBuffer({ label: "game-scene-uniforms", size: STRUCT_SIZES.SceneUUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
+    uniformBuf = device.createBuffer({ label: "game-scene-uniforms", size: STRUCT_SIZES.SceneUniformsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
     cleanups.push(() => uniformBuf.destroy());
+    frameOptsBuf = device.createBuffer({ label: "game-frame-opts", size: STRUCT_SIZES.FrameOptsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
+    cleanups.push(() => frameOptsBuf.destroy());
     meshVertsBuf = device.createBuffer({ label: "game-megabuf-verts", size: GPU_TABLES.MeshVerts.byteLength, usage: BUF_STORAGE | BUF_COPY_DST });
     cleanups.push(() => meshVertsBuf.destroy());
     meshIndicesBuf = device.createBuffer({ label: "game-megabuf-indices", size: GPU_TABLES.MeshIndices.byteLength, usage: BUF_STORAGE | BUF_COPY_DST });
@@ -144,13 +151,7 @@ export function createGameRenderer(opts: GameRendererOptions): GameRenderer {
 
     bindGroup = createRenderBindGroup(
       device, pipeline, ENTRY_BINDINGS.vs_main, ENTRY_BINDINGS.fs_main, 0,
-      {
-        _tbl_SceneU: uniformBuf,
-        _tbl_Transforms: tableBuffers.buffers.Transforms,
-        _tbl_SurfaceMaterials: tableBuffers.buffers.SurfaceMaterials,
-        _tbl_MeshVerts: meshVertsBuf,
-        _tbl_MeshIndices: meshIndicesBuf,
-      },
+      { _tbl_SceneUniforms: uniformBuf, _tbl_FrameOpts: frameOptsBuf, _tbl_Transforms: tableBuffers.buffers.Transforms, _tbl_SurfaceMaterials: tableBuffers.buffers.SurfaceMaterials, _tbl_MeshVerts: meshVertsBuf, _tbl_MeshIndices: meshIndicesBuf },
       { label: "game-scene-bg" },
     );
 
@@ -168,8 +169,21 @@ export function createGameRenderer(opts: GameRendererOptions): GameRenderer {
     throw err;
   }
 
-  const viewMat = new Float32Array(16), projMat = new Float32Array(16), viewProjMat = new Float32Array(16);
-  const u = new Float32Array(STRUCT_SIZES.SceneUUniform / 4);
+  const viewMat = new Float32Array(16), projMat = new Float32Array(16);
+  const viewProjMat = new Float32Array(16), invViewProjMat = new Float32Array(16);
+  const u = new Float32Array(SCENE_UNIFORMS_FLOATS);
+  const frameOptsScratch = new Float32Array(4);
+  const camPosScratch: [number, number, number] = [0, 0, 0];
+  const sceneEnv = createSceneEnvironment({
+    preset: "dark_moody",
+    lightingOverrides: {
+      keyLight: { direction: [0.48, 0.82, 0.32], color: [1.0, 0.94, 0.85], intensity: 1.15 },
+      rimLight: { intensity: 0.42 },
+      ambientSkyColor: [0.32, 0.40, 0.52], ambientGroundColor: [0.10, 0.12, 0.17], exposure: 1.05,
+      fog: { start: 28, end: 88, density: 1, color: [0.08, 0.11, 0.16] },
+    },
+    viewProj: viewProjMat, invViewProj: invViewProjMat, camPos: camPosScratch,
+  });
   const interpCam = new Float32Array(6);
   const camPosX = interpCam.subarray(0, 1), camPosY = interpCam.subarray(1, 2), camPosZ = interpCam.subarray(2, 3);
   const camTgtX = interpCam.subarray(3, 4), camTgtY = interpCam.subarray(4, 5), camTgtZ = interpCam.subarray(5, 6);
@@ -214,18 +228,19 @@ export function createGameRenderer(opts: GameRendererOptions): GameRenderer {
       camView = { ...cam, pos_x: camPosX, pos_y: camPosY, pos_z: camPosZ, target_x: camTgtX, target_y: camTgtY, target_z: camTgtZ };
     }
     computeCameraViewProj(viewMat, projMat, viewProjMat, cameraRigFromSlab(camView, curTargets.width / curTargets.height));
+    mat4InvertInto(invViewProjMat, viewProjMat);
 
-    // SceneUUniform std140 layout (112B): cam_pos@0, flags0@16, sun_dir@32, view_proj@48
     // Extract true world-space eye from orthonormal viewMat (-R^T * t) so all 5 CameraRig modes match.
     const tx = viewMat[12] ?? 0, ty = viewMat[13] ?? 0, tz = viewMat[14] ?? 0;
-    u[0] = -((viewMat[0] ?? 0) * tx + (viewMat[1] ?? 0) * ty + (viewMat[2] ?? 0) * tz);
-    u[1] = -((viewMat[4] ?? 0) * tx + (viewMat[5] ?? 0) * ty + (viewMat[6] ?? 0) * tz);
-    u[2] = -((viewMat[8] ?? 0) * tx + (viewMat[9] ?? 0) * ty + (viewMat[10] ?? 0) * tz);
-    u[3] = prog.tables.Clock.sim_time[0] ?? 0;
-    u[4] = encodeSrgb ? 1.0 : 0.0; u[5] = 1.05; u[6] = 28.0; u[7] = 88.0;
-    u[8] = 0.48; u[9] = 0.82; u[10] = 0.32; u[11] = alpha;
-    for (let i = 0; i < 16; i++) u[12 + i] = viewProjMat[i] ?? 0;
+    camPosScratch[0] = -((viewMat[0] ?? 0) * tx + (viewMat[1] ?? 0) * ty + (viewMat[2] ?? 0) * tz);
+    camPosScratch[1] = -((viewMat[4] ?? 0) * tx + (viewMat[5] ?? 0) * ty + (viewMat[6] ?? 0) * tz);
+    camPosScratch[2] = -((viewMat[8] ?? 0) * tx + (viewMat[9] ?? 0) * ty + (viewMat[10] ?? 0) * tz);
+    sceneEnv.timeSec = prog.tables.Clock.sim_time[0] ?? 0;
+    writeSceneUniforms(u, sceneEnv);
     device.queue.writeBuffer(uniformBuf, 0, u.buffer, u.byteOffset, u.byteLength);
+    frameOptsScratch[0] = encodeSrgb ? 1.0 : 0.0;
+    frameOptsScratch[1] = alpha;
+    device.queue.writeBuffer(frameOptsBuf, 0, frameOptsScratch.buffer, frameOptsScratch.byteOffset, frameOptsScratch.byteLength);
 
     const activeTransforms = Math.max(0, Math.min(prog.tables.Transforms.cap, prog.tables.Transforms.len));
     tableBuffers.uploadTable(prog, "Transforms", { activeRows: activeTransforms, revision: tick });
@@ -275,15 +290,10 @@ export function createGameRenderer(opts: GameRendererOptions): GameRenderer {
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    destroyCoreRenderTargets(targets);
-    targets = null;
-    passTimer.dispose();
-    tableBuffers.destroy();
-    meshIndicesBuf.destroy();
-    meshVertsBuf.destroy();
-    uniformBuf.destroy();
-    opts.ownedLeakGuard?.dispose();
-    opts.ownedContext?.dispose();
+    destroyCoreRenderTargets(targets); targets = null;
+    passTimer.dispose(); tableBuffers.destroy();
+    meshIndicesBuf.destroy(); meshVertsBuf.destroy(); frameOptsBuf.destroy(); uniformBuf.destroy();
+    opts.ownedLeakGuard?.dispose(); opts.ownedContext?.dispose();
   };
 
   return {

@@ -11,19 +11,27 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 const PKG_PATH = path.join(ROOT, "package.json");
+const TEMPLATE_PKG_PATH = path.join(ROOT, "templates", "game", "package.json");
 
-function readPkg() {
-  return JSON.parse(fs.readFileSync(PKG_PATH, "utf8"));
+function readJson(p) {
+  return JSON.parse(fs.readFileSync(p, "utf8"));
 }
 
 function checkVersion(expected) {
-  const pkg = readPkg();
+  const pkg = readJson(PKG_PATH);
   const errors = [];
   if (pkg.version !== expected) {
     errors.push(`package.json: version=${pkg.version} !== ${expected}`);
   }
   if (pkg.private === true) {
     errors.push("package.json: private must not be true for publishable package");
+  }
+  if (fs.existsSync(TEMPLATE_PKG_PATH)) {
+    const tpl = readJson(TEMPLATE_PKG_PATH);
+    const tplEngine = tpl.dependencies?.["@hull-lang/engine"];
+    if (tplEngine !== `^${expected}`) {
+      errors.push(`templates/game/package.json: dependencies["@hull-lang/engine"]=${tplEngine} !== ^${expected}`);
+    }
   }
   for (const section of ["dependencies", "devDependencies", "peerDependencies"]) {
     const deps = pkg[section];
@@ -43,9 +51,16 @@ function checkVersion(expected) {
 }
 
 function bumpVersion(next) {
-  const pkg = readPkg();
+  const pkg = readJson(PKG_PATH);
   pkg.version = next;
   fs.writeFileSync(PKG_PATH, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+  if (fs.existsSync(TEMPLATE_PKG_PATH)) {
+    const tpl = readJson(TEMPLATE_PKG_PATH);
+    if (tpl.dependencies && typeof tpl.dependencies === "object") {
+      tpl.dependencies["@hull-lang/engine"] = `^${next}`;
+      fs.writeFileSync(TEMPLATE_PKG_PATH, `${JSON.stringify(tpl, null, 2)}\n`, "utf8");
+    }
+  }
   checkVersion(next);
 }
 

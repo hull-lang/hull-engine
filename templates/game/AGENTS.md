@@ -23,10 +23,10 @@ Keep layers strictly acyclic (`content -> sim -> render`, with TypeScript `asset
 2. **`src/sim/`** — Pure deterministic Wasm simulation:
    - Keep `src/sim/schema.hull` compact (`< 200` lines) with explicit `enum` state machines (zero boolean state soup) and `@budget(...)`.
    - Keep `src/sim/step.hull` pure and deterministic over `core/slab.hull`, `core/physics.hull`, and `core/surface.hull`.
-3. **`src/assets/`** — Geometry and `.glb` asset loading (`meshes.ts`):
-   - Prefer `.glb` assets authored with external headless 3D tools (`sculta`, `hullyeah`, `bonedry`, `caulker`) and loaded via `parseGlb` (`@hull-lang/engine/core/mesh/glb`) or `@hull-lang/engine` v0.3.0+ `parseGlbScene` / `AssetCatalog`.
-   - Inspect new assets on a studio turntable (`renderAssetSheet` in `@hull-lang/engine` v0.3.0+) for visual QA before placing them into a level.
-4. **`src/render/`** — Typed `.hull?render` shaders (`scene.hull`) and WebGPU pass host (`renderer.ts`):
+3. **`src/assets/`** — Typed `AssetCatalog` + fail-closed `cookAssets` (`meshes.ts`):
+   - Prefer `.glb` assets authored with headless 3D tools (`sculta`, `hullyeah`, `bonedry`, `caulker`) registered via `defineAsset({ source: { kind: "glb", bytes } })` (parsed automatically with `parseGlbScene`: quantization, multi-primitive PBR, `UCX_*` colliders, `partId`, animations) or loaded into levels with `extractLevelFromGlb`.
+   - Inspect new assets on the studio turntable (`renderAssetSheet` + `encodeRgbaPng` from `@hull-lang/engine/core/assets/*`) before placing them into a level.
+4. **`src/render/`** — Typed `.hull?render` shaders (`scene.hull` over `core/scene/uniforms.hull` `SceneUniforms`) and WebGPU pass host (`renderer.ts` using `createSceneEnvironment` + `writeSceneUniforms`):
    - **Zero hand-written `.wgsl` files.** Consume compiler-emitted `ENTRY_BINDINGS`, `ENTRY_POINTS`, `GPU_TABLES`, and `STRUCT_SIZES`.
    - Maintain transactional init rollback and idempotent `dispose()` with zero GPU leaks.
 5. **`src/host/`** — Thin browser/input/fixed-step glue (`main.ts`) wiring `createProgramStreaming`, `createSlabRuntime`, `createFixedStepAccumulator`, and `KeyboardState`.

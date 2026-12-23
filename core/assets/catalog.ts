@@ -5,6 +5,9 @@
 import type { MegaBufBuildResult, MegaBufMeshDesc, MegaBufMeshInput } from "../mesh/codec.ts";
 import { parseGlb, type ParseGlbOptions } from "../mesh/glb.ts";
 import { detectGlbTextures, inspectRawGlbForBudget } from "./glb_inspect.ts";
+import { adaptGlbScene, type GlbSceneAssetOptions } from "./glb_scene_adapter.ts";
+
+export { adaptGlbScene, type GlbSceneAssetOptions } from "./glb_scene_adapter.ts";
 
 export type AssetColliderMetadata =
   | {
@@ -62,7 +65,11 @@ export interface AdaptedGlbAsset {
   readonly colliders?: readonly AssetColliderMetadata[];
   readonly animations?: readonly string[];
   readonly materials?: readonly string[];
+  /** Preserves original glTF material slot order (including duplicate names) for vertex lane remapping. */
+  readonly materialSlots?: readonly string[];
   readonly textureMaxDim?: number;
+  /** Lower bound on embedded texture dimensions (e.g. from decoded PNG headers alongside non-PNGs). */
+  readonly minTextureMaxDim?: number;
   readonly hasTextures?: boolean;
 }
 
@@ -76,7 +83,10 @@ export interface ProceduralAssetSource {
 export interface GlbAssetSource {
   readonly kind: "glb";
   readonly bytes: Uint8Array | ArrayBuffer;
+  /** Explicit legacy single-primitive parser options (uses `parseGlb`). Omit to use full `parseGlbScene`. */
   readonly parseOptions?: ParseGlbOptions;
+  /** Full glTF 2.0 scene options (used by default via `parseGlbScene` when `adapter`/`parseOptions` are omitted). */
+  readonly sceneOptions?: GlbSceneAssetOptions;
   readonly adapter?: GlbSceneAdapter;
 }
 
@@ -139,6 +149,7 @@ export interface ResolvedAssetEntry<TId extends string = string> {
   readonly colliders: readonly AssetColliderMetadata[];
   readonly animations: readonly string[];
   readonly materials: readonly string[];
+  readonly materialSlots: readonly string[];
   readonly textureMaxDim: number | undefined;
   readonly hasTextures: boolean;
   readonly budget: AssetBudgetMetadata | undefined;
@@ -206,7 +217,9 @@ export function resolveAsset<TId extends string>(
   let adaptedColliders: readonly AssetColliderMetadata[] = [];
   let adaptedAnimations: readonly string[] = [];
   let adaptedMaterials: readonly string[] = [];
+  let adaptedMaterialSlots: readonly string[] | undefined = undefined;
   let adaptedTexMaxDim: number | undefined = undefined;
+  let adaptedMinTexMaxDim: number | undefined = undefined;
   let detectedTextures = false;
 
   if (def.source.kind === "procedural") {
@@ -219,9 +232,11 @@ export function resolveAsset<TId extends string>(
       adaptedColliders = adapted.colliders ?? [];
       adaptedAnimations = adapted.animations ?? [];
       adaptedMaterials = adapted.materials ?? [];
+      adaptedMaterialSlots = adapted.materialSlots;
       adaptedTexMaxDim = adapted.textureMaxDim;
+      adaptedMinTexMaxDim = adapted.minTextureMaxDim;
       detectedTextures = adapted.hasTextures ?? (adaptedTexMaxDim !== undefined || detectGlbTextures(bytes));
-    } else {
+    } else if (def.source.parseOptions !== undefined) {
       detectedTextures = inspectRawGlbForBudget(bytes, def.id, def.source.parseOptions).hasTextures;
       const parsed = parseGlb(bytes, { ...def.source.parseOptions, name: def.id });
       mesh = {
@@ -231,10 +246,20 @@ export function resolveAsset<TId extends string>(
         uvsColors: parsed.uvsColors,
         indices: parsed.indices,
       };
+    } else {
+      const adapted = adaptGlbScene(bytes, def.id, def.source.sceneOptions);
+      mesh = { ...adapted.mesh, name: def.id };
+      adaptedColliders = adapted.colliders ?? [];
+      adaptedAnimations = adapted.animations ?? [];
+      adaptedMaterials = adapted.materials ?? [];
+      adaptedMaterialSlots = adapted.materialSlots;
+      adaptedTexMaxDim = adapted.textureMaxDim;
+      adaptedMinTexMaxDim = adapted.minTextureMaxDim;
+      detectedTextures = adapted.hasTextures === true;
     }
   }
 
-  const textureMaxDim =
+  let textureMaxDim =
     def.textureMaxDim !== undefined && adaptedTexMaxDim !== undefined
       ? (!Number.isFinite(adaptedTexMaxDim) || adaptedTexMaxDim < 1
           ? adaptedTexMaxDim
@@ -242,6 +267,16 @@ export function resolveAsset<TId extends string>(
             ? def.textureMaxDim
             : Math.max(def.textureMaxDim, adaptedTexMaxDim))
       : (def.textureMaxDim ?? adaptedTexMaxDim);
+  if (
+    textureMaxDim !== undefined &&
+    Number.isFinite(textureMaxDim) &&
+    textureMaxDim >= 1 &&
+    adaptedMinTexMaxDim !== undefined &&
+    Number.isFinite(adaptedMinTexMaxDim) &&
+    adaptedMinTexMaxDim > textureMaxDim
+  ) {
+    textureMaxDim = adaptedMinTexMaxDim;
+  }
 
   return {
     kind: "resolved_asset",
@@ -252,6 +287,7 @@ export function resolveAsset<TId extends string>(
     colliders: [...adaptedColliders, ...(def.colliders ?? [])],
     animations: dedupeStrings([...adaptedAnimations, ...(def.animations ?? [])]),
     materials: dedupeStrings([...adaptedMaterials, ...(def.materials ?? [])]),
+    materialSlots: adaptedMaterialSlots ?? [...adaptedMaterials, ...(def.materials ?? [])],
     textureMaxDim,
     hasTextures: def.hasTextures === true || detectedTextures || textureMaxDim !== undefined,
     budget: def.budget,

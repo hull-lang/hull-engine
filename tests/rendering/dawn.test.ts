@@ -86,7 +86,8 @@ async function acquireDawnDeviceWithTimestamps(): Promise<GPUDevice> {
       if (!(k in globalThis)) Reflect.set(globalThis, k, v);
     }
   }
-  const gpuRaw: unknown = mod["create"]([]);
+  // Disable Dawn's 65.5 us timestamp quantization so fast (<65 us) Apple Silicon passes report real durations.
+  const gpuRaw: unknown = mod["create"](["disable-dawn-features=timestamp_quantization"]);
   if (!isRecord(gpuRaw)) throw new Error("Dawn create() did not return a GPU provider");
   const reqAdapter = gpuRaw["requestAdapter"];
   if (typeof reqAdapter !== "function") throw new Error("Dawn GPU provider missing requestAdapter");

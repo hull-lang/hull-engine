@@ -43,13 +43,14 @@ export interface ParsedGlbScene {
   readonly animations: readonly GlbAnimationClip[];
 }
 
-const COLLIDER_RE = /^(?:UCX_|col_)/i;
+const COLLIDER_RE = /^(?:UCX|col)(?:$|[_.-])/i;
 const LOD_RE = /_LOD(\d+)$/i;
-const MARKER_NAME_RE = /^(?:spawn|hazard|light|trigger)_/i;
+const MARKER_NAME_RE = /^(?:spawn|hazard|light|trigger)(?:$|[_.-])/i;
 
-function detectLodLevel(name: string): number | undefined {
+function detectLodInfo(name: string): { readonly level: number; readonly group: string } | undefined {
   const m = LOD_RE.exec(name);
-  return m && m[1] !== undefined ? Number.parseInt(m[1], 10) : undefined;
+  if (!m || m[1] === undefined) return undefined;
+  return { level: Number.parseInt(m[1], 10), group: name.slice(0, m.index).toLowerCase() };
 }
 
 /** Parses a complete glTF 2.0 `.glb` scene with hierarchy, materials, skins, animations, colliders, LODs, and markers. */
@@ -110,13 +111,16 @@ export function parseGlbScene(
     const effectiveName = node.name.length > 0 ? node.name : meshName;
 
     if (COLLIDER_RE.test(effectiveName) || COLLIDER_RE.test(meshName)) {
-      colliders.push(buildColliderHull(c, node, meshObj, effectiveName));
+      const colName = COLLIDER_RE.test(effectiveName) ? effectiveName : meshName;
+      colliders.push(buildColliderHull(c, node, meshObj, colName));
       continue;
     }
 
     const partId = partNames.length;
     partNames.push(effectiveName);
-    const lodLevel = detectLodLevel(effectiveName) ?? detectLodLevel(meshName) ?? 0;
+    const lodInfo = detectLodInfo(effectiveName) ?? detectLodInfo(meshName);
+    const lodLevel = lodInfo?.level ?? 0;
+    const lodGroup = lodInfo?.group;
 
     buildNodeSubmeshes(
       {
@@ -126,6 +130,7 @@ export function parseGlbScene(
         effectiveName,
         partId,
         lodLevel,
+        lodGroup,
         materials,
         skins,
         maxIndex16: opts.maxIndex16 === true,
