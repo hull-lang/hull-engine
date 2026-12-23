@@ -1,0 +1,218 @@
+// Domain-neutral studio turntable PBR shader compiled via `.hull?render` (zero hand-written WGSL).
+// Supports vertex-pulled MegaBuf inspection with 3-point studio lighting, ground turntable ring,
+// soft contact shadow, ACES filmic tonemap, and optional linear-to-sRGB display encoding.
+
+uniform hull TurntableUniforms[1] {
+  // xyz: camera position, w: bounds_radius
+  cam_pos: Vec4
+  // x: is_srgb (0/1), y: exposure, z: vertex_offset, w: index_offset
+  flags0: Vec4
+  // rgb: studio backdrop color (linear), w: floor_radius
+  studio_bg: Vec4
+  // xyz: framing target center, w: ground_y (asset aabbMin.y)
+  target_ground: Vec4
+  // Column-major WebGPU clip-space viewProj matrix
+  view_proj: Mat4
+}
+
+gpu hull TurntableVerts[65536] {
+  norm: [65536]Vec4
+  pos: [65536]Vec4
+  uvc: [65536]Vec4
+}
+
+gpu hull TurntableIndices[196608] {
+  idx: [196608]u32
+}
+
+@varying
+struct TurntableMeshVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) world_pos: Vec3
+  @location(1) normal: Vec3
+  @location(2) albedo: Vec3
+}
+
+@varying
+struct TurntableFloorVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) local_xz: Vec2
+}
+
+// ACES filmic tonemap curve parameterized by exposure.
+@shared
+fn turntable_aces(x: Vec3, exposure: f32) -> Vec3 {
+  let r = max(x, Vec3(0.0)) * exposure
+  let num = r * (r * 2.51 + Vec3(0.03))
+  let den = r * (r * 2.43 + Vec3(0.59)) + Vec3(0.14)
+  return clamp(num / den, Vec3(0.0), Vec3(1.0))
+}
+
+// Filmic tonemap + optional linear-to-sRGB encode (when is_srgb <= 0.5 for rgba8unorm targets).
+@shared
+fn turntable_output(radiance: Vec3, exposure: f32, is_srgb: f32, frag: Vec2, alpha: f32) -> Vec4 {
+  let film = turntable_aces(radiance, exposure)
+  if is_srgb > 0.5 {
+    return Vec4(film, alpha)
+  }
+  let dither = fract(52.9829189 * fract(dot(floor(frag), Vec2(0.06711056, 0.00583715)))) - 0.5
+  let gamma = pow(film, Vec3(1.0 / 2.2)) + Vec3(dither / 255.0)
+  return Vec4(clamp(gamma, Vec3(0.0), Vec3(1.0)), alpha)
+}
+
+// Evaluates 3-point studio PBR lighting (warm key, cool fill, crisp rim, hemisphere ambient).
+@shared
+fn turntable_studio_pbr(
+  albedo: Vec3,
+  n_in: Vec3,
+  view_dir: Vec3,
+  wp: Vec3,
+  ground_y: f32,
+  bounds_r: f32
+) -> Vec3 {
+  let n = normalize(n_in)
+  let v = normalize(view_dir)
+  let ndv = clamp(dot(n, v), 0.001, 1.0)
+
+  let key_dir = normalize(Vec3(0.56, 0.72, 0.41))
+  let key_col = Vec3(1.45, 1.38, 1.28)
+  let key_ndl = max(dot(n, key_dir), 0.0)
+  let key_h = normalize(key_dir + v)
+  let key_spec = pow(max(dot(n, key_h), 0.0), 44.0) * 0.42
+
+  let fill_dir = normalize(Vec3(-0.74, 0.36, 0.56))
+  let fill_col = Vec3(0.46, 0.54, 0.68)
+  let fill_ndl = max(dot(n, fill_dir), 0.0)
+  let fill_h = normalize(fill_dir + v)
+  let fill_spec = pow(max(dot(n, fill_h), 0.0), 20.0) * 0.14
+
+  let rim_dir = normalize(Vec3(-0.28, 0.62, -0.73))
+  let rim_col = Vec3(0.88, 0.92, 1.0)
+  let rim_ndl = max(dot(n, rim_dir), 0.0)
+  let fresnel = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.2)
+  let rim_glow = fresnel * (0.28 + 0.52 * rim_ndl)
+
+  let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0)
+  let height_above = max(wp.y - ground_y, 0.0)
+  let contact_ao = mix(0.68, 1.0, smoothstep(0.0, max(bounds_r * 0.35, 0.001), height_above))
+  let ambient = mix(Vec3(0.11, 0.12, 0.15), Vec3(0.30, 0.33, 0.38), hemi_t) * contact_ao
+
+  let diffuse = albedo * (ambient + key_col * key_ndl + fill_col * fill_ndl + rim_col * rim_ndl * 0.22)
+  let spec_tint = mix(Vec3(0.04), albedo, 0.18)
+  let specular = (key_col * key_spec + fill_col * fill_spec) * (Vec3(0.85) + spec_tint)
+  let rim = rim_col * rim_glow * 0.55
+
+  return diffuse + specular + rim
+}
+
+@vertex
+fn vs_turntable_mesh(
+  @builtin(vertex_index) vi: u32,
+  u: TurntableUniforms,
+  v: TurntableVerts,
+  ind: TurntableIndices,
+) -> TurntableMeshVsOut {
+  let vert_off = u32(u.flags0.z)
+  let idx_off = u32(u.flags0.w)
+  let idx_slot = min(idx_off + vi, u32(ind.cap) - u32(1))
+  let vert_idx = min(vert_off + ind.idx[idx_slot], u32(v.cap) - u32(1))
+
+  let wp = v.pos[vert_idx].xyz
+  let raw_n = v.norm[vert_idx].xyz
+  let n_len = length(raw_n)
+  let wn = select(Vec3(0.0, 1.0, 0.0), raw_n / max(n_len, 0.0001), n_len > 0.0001)
+
+  let uvc = v.uvc[vert_idx]
+  let packed = bitcast_u32(uvc.z)
+  let mut albedo = Vec3(0.72, 0.75, 0.80)
+  if packed != u32(0) {
+    let r = f32(packed & u32(255)) / 255.0
+    let g = f32((packed >> u32(8)) & u32(255)) / 255.0
+    let b = f32((packed >> u32(16)) & u32(255)) / 255.0
+    albedo = pow(Vec3(r, g, b), Vec3(2.2))
+  }
+
+  let clip_pos = u.view_proj * Vec4(wp.x, wp.y, wp.z, 1.0)
+  return TurntableMeshVsOut(clip_pos, wp, wn, albedo)
+}
+
+@fragment
+fn fs_turntable_mesh(
+  fin: TurntableMeshVsOut,
+  @builtin(front_facing) front: bool,
+  u: TurntableUniforms,
+) -> Vec4 {
+  let n = select(-fin.normal, fin.normal, front)
+  let view_dir = u.cam_pos.xyz - fin.world_pos
+  let lit = turntable_studio_pbr(
+    fin.albedo,
+    n,
+    view_dir,
+    fin.world_pos,
+    u.target_ground.w,
+    max(u.cam_pos.w, 0.0001)
+  )
+  return turntable_output(lit, max(u.flags0.y, 0.05), u.flags0.x, fin.clip_pos.xy, 1.0)
+}
+
+@vertex
+fn vs_turntable_floor(
+  @builtin(vertex_index) vi: u32,
+  u: TurntableUniforms,
+) -> TurntableFloorVsOut {
+  let is_x = vi == u32(1) or vi == u32(2) or vi == u32(4)
+  let is_z = vi == u32(2) or vi == u32(4) or vi == u32(5)
+  let qx = select(-1.0, 1.0, is_x)
+  let qz = select(-1.0, 1.0, is_z)
+  let bounds_r = max(u.cam_pos.w, 0.0001)
+  let r = max(u.studio_bg.w, 0.001)
+  let wx = u.target_ground.x + qx * r
+  let wy = u.target_ground.w - max(bounds_r * 0.001, 0.00001)
+  let wz = u.target_ground.z + qz * r
+  let clip_pos = u.view_proj * Vec4(wx, wy, wz, 1.0)
+  return TurntableFloorVsOut(clip_pos, Vec2(qx * r, qz * r))
+}
+
+@fragment
+fn fs_turntable_floor(
+  fin: TurntableFloorVsOut,
+  u: TurntableUniforms,
+) -> Vec4 {
+  // Evaluate derivatives unconditionally for WGSL derivative_uniformity.
+  let radial = length(fin.local_xz)
+  let fw_r = max(fwidth(radial), 0.0002)
+  let bounds_r = max(u.cam_pos.w, 0.0001)
+  let grid_scale = max(bounds_r * 0.4, 0.001)
+  let gx_coord = fin.local_xz.x / grid_scale
+  let gz_coord = fin.local_xz.y / grid_scale
+  let fw_x = max(fwidth(gx_coord), 0.0005)
+  let fw_z = max(fwidth(gz_coord), 0.0005)
+
+  let disc_r = max(u.studio_bg.w, 0.001)
+  if radial > disc_r {
+    discard
+  }
+
+  let disc_fade = 1.0 - smoothstep(disc_r * 0.72, disc_r, radial)
+  let ring_r = disc_r * 0.78
+  let ring_w = max(disc_r * 0.015, fw_r * 1.5)
+  let outer_ring = 1.0 - smoothstep(ring_w, ring_w + fw_r * 1.5, abs(radial - ring_r))
+
+  let gx = abs(fract(gx_coord - 0.5) - 0.5) / fw_x
+  let gz = abs(fract(gz_coord - 0.5) - 0.5) / fw_z
+  let grid_line = (1.0 - min(min(gx, gz), 1.0)) * (1.0 - smoothstep(ring_r * 0.92, ring_r, radial))
+
+  let shadow_t = radial / (bounds_r * 0.95)
+  let contact_shadow = exp(-shadow_t * shadow_t * 2.4) * 0.52
+
+  let base_plinth = u.studio_bg.rgb * 1.28 + Vec3(0.025, 0.028, 0.034)
+  let grid_col = base_plinth + Vec3(0.06, 0.075, 0.095)
+  let ring_col = Vec3(0.32, 0.42, 0.56)
+
+  let mut col = mix(base_plinth, grid_col, grid_line * 0.45)
+  col = mix(col, ring_col, outer_ring * 0.75)
+  col = col * (1.0 - contact_shadow)
+  col = mix(u.studio_bg.rgb, col, disc_fade)
+
+  return turntable_output(col, max(u.flags0.y, 0.05), u.flags0.x, fin.clip_pos.xy, 0.0)
+}
