@@ -47,8 +47,11 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 ├── surface.hull      Domain-neutral physics + PBR surface material LUT (`SurfaceMaterials[256]`, open `flags` bitmask)
 ├── physics.hull      3D OBB raycasts, sphere overlaps, 3D solid collisions, clearance, opt-in circle bounds
 ├── render/           5-mode CameraRig, 3-pass GPU frustum culler, MSAA targets, debug lines, pass timer, projection
-├── host/             SlabRuntime (snapshot/fork/safeStep/diff), fixed-step loop, input devices, audio, capture, inspect CLI
-└── mesh/             Zero-dep GLB 2.0 parser and vertex-pulling MegaBuf codec
+├── mesh/             glTF 2.0 scene parser (`parseGlbScene`, quantization, Packed ORM/PNG), MegaBuf, `@gpu_fn` skinning
+├── assets/           `AssetCatalog`, studio turntable `renderAssetSheet` (4-view & custom poses + PNG), fail-closed `cookAssets`
+├── level/            Data-driven JSON, LDtk, and 3D GLB marker level loaders + zero-alloc slab hydration
+├── scene/            256B std140 `SceneUniforms`, opt-in lighting palettes, transactional `SceneManager`, readability metrics
+└── host/             SlabRuntime (snapshot/fork/safeStep/diff), fixed-step loop, input devices, audio, capture, inspect CLI
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
 ├── atmosphere/       Procedural sky pass (clear_day | overcast | storm | night | space) + @shared fog/tonemap
@@ -57,8 +60,11 @@ parts/                Opt-in subsystems with drop-in presets (depends on core + 
 ├── nn/               Wasm SIMD128 64->64->6 MLP (18.2 KB weights), quantization, RL AgentObs/Episode tables
 └── net/              Zero-alloc SnapshotRing and RTT/jitter clock-slew NetTimingController
 
+templates/            Starter project templates with compile-time guardrails
+└── game/             5-layer starter (`content`/`sim`/`assets`/`render`/`host`), `.config.hull`, `AGENTS.md`, zero `.wgsl`
+
 tests/                Contract, core, Dawn GPU tests, and headless verification fixtures
-└── fixtures/         Headless core-only (arena) and core+parts (cove) verification harnesses
+└── fixtures/         Headless core-only (arena), core+parts (cove), and GPU skinning (skin) verification harnesses
 ```
 
 ## Documentation
@@ -69,7 +75,7 @@ Read the system guides before extending or consuming `@hull-lang/engine`:
 | :--- | :--- |
 | **[Architecture & Layer Rules](docs/architecture.md)** | `core -> parts -> game` DAG, `.config.hull` `[layers]`, package exports, determinism, zero-WGSL rule |
 | **[Slab & 3D Physics](docs/slab-and-physics.md)** | `core/slab.hull` table schemas, `core/physics.hull` raycasts, 3D sphere/OBB/capsule collisions, clearance |
-| **[Camera, Culling & Rendering](docs/camera-and-rendering.md)** | 5-mode `CameraRig`, `screenToWorldRayInto`, 3-pass GPU culler, MSAA targets, debug lines, GLB/MegaBuf |
+| **[Camera, Culling & Rendering](docs/camera-and-rendering.md)** | 5-mode `CameraRig`, 3-pass GPU culler, glTF 2.0 `.glb` + `@gpu_fn` skinning, `AssetCatalog`/turntable, `core/level/`, `core/scene/` |
 | **[Optional Parts](docs/parts.md)** | `createSkyPass`, `createOceanPass`, `WaveParams`/`BuoyancyParams`, GPU particles, Wasm SIMD MLP, netcode |
 | **[Host Runtime & Verification](docs/host-and-testing.md)** | `SlabRuntime`, `inspect.ts` CLI, fixed-step/input/audio/capture, rollback checks, Dawn & Naga gates |
 

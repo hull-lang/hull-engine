@@ -105,7 +105,22 @@ Domain-neutral 2D screen-space AABB projection for automated visual testing and 
 - `projectAabb(vp, cx, cy, cz, hx, hy, hz, width, height)` -> `{ bboxPx, bboxNorm, depth } | null`
 - `exportGbufferFrame({ tick, simTime, width, height, camera, entities })` -> `GbufferFrameExport` (version 2, carrying caller-supplied `id`, `slot`, `kind`, and optional generic `meta`).
 
-## Geometry Pipeline (`core/mesh/`)
+## Geometry, glTF 2.0 `.glb` & GPU Skinning (`core/mesh/`)
 
-- **`core/mesh/glb.ts` (`parseGlb`)** — Strict, zero-dependency GLB 2.0 binary parser honoring interleaved `byteStride`, accessor bounds, finite floats, and optional `maxIndex16` checks. Outputs 16-byte-aligned `vec4` `positions`, `normals`, `uvsColors`, and `Uint32Array` `indices`.
-- **`core/mesh/codec.ts` (`buildMegaBuf`, `validateMegaBuf`, `parseMegaBufManifest`, `findMeshDescriptor`)** — Packs multiple meshes into one validated `hull-megabuf-v1` storage buffer for vertex pulling with a JSON manifest (`vertexOffset`, `indexOffset`, `boundsRadius`, `aabbMin`/`aabbMax`).
+- **`core/mesh/glb.ts` (`parseGlb`, `parseGlbScene`)** — Zero-dependency glTF 2.0 `.glb` boundary compatible with headless 3D toolchains (`sculta`, `hullyeah`, `bonedry`, `caulker`) or any standard glTF 2.0 asset:
+  - `parseGlb`: single-primitive static mesh parser honoring `byteStride`, accessor bounds, finite floats, and optional `maxIndex16`.
+  - `parseGlbScene`: full scene hierarchy walk (baked local-to-world TRS/matrix transforms), multi-primitive meshes with per-primitive `materialIndex`, `COLOR_0`, `TANGENT`, `TEXCOORD_1`, **`KHR_mesh_quantization`** (i8/u8/i16/u16 normalized & unnormalized), PBR materials + sampler/transform metadata, embedded image slices (Albedo, Normal, Packed ORM `R=AO/G=Roughness/B=Metallic`), `UCX_*`/`col_*` convex collision hull extraction, `*_LOD*` detection, deterministic named node `partId` in `normals.w`, scene markers (`spawn_*`/`hazard_*`/`trigger_*`/`light_*`), and `JOINTS_0`/`WEIGHTS_0`/`skins`/`animations`.
+- **`core/mesh/textures.ts` (`decodeGlbImageToRgba`, `uploadGlbTexture`)** — Pure-TS embedded PNG decoder (1–16 bit, palette, `tRNS`, Packed ORM/sRGB) + browser `createImageBitmap` support + transactional WebGPU texture/mipmap uploader (`0/0/0` leaks on failure).
+- **`core/mesh/codec.ts` (`buildMegaBuf`, `validateMegaBuf`, `parseMegaBufManifest`, `findMeshDescriptor`)** — Packs static and skinned meshes into one validated `hull-megabuf-v1` buffer with optional `tangents` (`vec4<f32>`), `joints` (`u32` packed 4×u8), and `weights` (`vec4<f32>`) sections. All section offsets require **16-byte alignment**; `validateMegaBuf` checks section strides, formats, non-overlap, and per-mesh local index bounds.
+- **`core/mesh/skin.hull` + `core/mesh/anim.ts` + `core/mesh/bone_upload.ts`** — Declares `gpu hull BoneMats[256]` (scalable via `.config.hull` `capacities`) and Hull 0.8.0 `@gpu_fn` helpers (`skin_pos`, `skin_normal`, `skin_dir`) paired with zero-alloc `evaluateClipPose` (`STEP`/`LINEAR`/`CUBICSPLINE`), `crossFadePoses`, `computeSkinMatricesInto`, and `createBoneMatrixUpload`.
+
+## Asset Catalog, Studio Turntable & Cooker (`core/assets/`)
+
+- **`core/assets/catalog.ts` (`defineAsset`, `createAssetCatalog`)** — Typed registry accepting procedural `MegaBufMeshInput` or `.glb` bytes (with pluggable scene adapter), collider metadata, custom `.hull?render` pose hooks, and named pose specs.
+- **`core/assets/turntable.{hull,ts}` (`renderAssetSheet`, `packContactSheetRgba`, `encodeRgbaToPng`)** — Renders 4-view auto-framed static studio turntables (pure `.hull?render` PBR studio shader, zero `.wgsl`) or multi-pose animated sheets through an asset's own `.hull?render` shader, returning per-tile RGBA8 buffers, asset-only alpha coverage, and a pure-TS PNG contact sheet (`0/0/0` GPU leaks).
+- **`core/assets/cook.ts` (`cookAssets`, `emitAssetsJs`, `emitAssetsDts`)** — Enforces fail-closed budgets (triangles, vertices, bounds, grounding, finite non-zero normals, texture dimension caps), packs `MegaBuf`, and emits matching ESM JS + strict zero-`any` `assets.d.ts` (`AssetId`, `AnimId`, `MatId`).
+
+## Data-Driven Levels & Lean Scene Primitives (`core/level/`, `core/scene/`)
+
+- **`core/level/` (`parseLevelJson`, `parseLdtkLevel`, `extractLevelFromGlbNodes`, `hydrateLevelToSlab`)** — Parses typed JSON levels, LDtk IntGrid/entity exports (with 2D solid rectangle merging), and 3D GLB marker nodes (`col_solid_*`/`UCX_*`/`spawn_*`/`hazard_*`/`trigger_*`/`light_*`) and hydrates `Transforms`, `Colliders`, and `SurfaceMaterials` in a single atomic pass with full-capacity tail clearing for history-independent `hull_slab_hash()`.
+- **`core/scene/` (`SCENE_PALETTES`, `createSceneLightingRig`, `SceneEnvironment`, `writeSceneUniforms`, `SceneManager`, `measureFrameReadability`)** — Canonical 256-byte std140 `SceneUniforms` (`core/scene/uniforms.hull`), opt-in lighting presets with unconstrained overrides (zero forced art-direction clamps), transactional `SceneManager<TContext>`, and advisory readability metrics (`meanLuma`, WCAG `contrastRatio`, saturation, clipping, edge density).
