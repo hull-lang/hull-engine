@@ -1,0 +1,43 @@
+// Test-fixture GPU-skinned vertex-pulling render shader exercising `core/mesh/skin.hull`
+// (`@gpu_fn skin_pos` + `skin_normal` + `skin_dir` + `gpu hull BoneMats`). Zero hand-written WGSL.
+
+use "../../../core/mesh/skin.hull"
+
+uniform hull SkinFrameU[1] {
+  view_proj: Mat4
+}
+
+gpu hull SkinVerts[256] {
+  pos: [256]Vec4
+  norm: [256]Vec4
+  joints: [256]u32
+  weights: [256]Vec4
+}
+
+@varying struct SkinVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) normal_rgb: Vec4
+  @location(1) dir_rgb: Vec4
+}
+
+@vertex fn vs_skin(
+  @builtin(vertex_index) vi: u32,
+  u: SkinFrameU,
+  v: SkinVerts,
+  bones: BoneMats,
+) -> SkinVsOut {
+  let idx = min(vi, u32(v.cap) - u32(1))
+  let sp = skin_pos(v.pos[idx].xyz, v.joints[idx], v.weights[idx], bones)
+  let sn = skin_normal(v.norm[idx].xyz, v.joints[idx], v.weights[idx], bones)
+  let sd = skin_dir(v.norm[idx].xyz, v.joints[idx], v.weights[idx], bones)
+  let cp = u.view_proj * Vec4(sp.x, sp.y, sp.z, 1.0)
+  return SkinVsOut(
+    cp,
+    Vec4(sn.x * 0.5 + 0.5, sn.y * 0.5 + 0.5, sn.z * 0.5 + 0.5, 1.0),
+    Vec4(sd.x * 0.5 + 0.5, sd.y * 0.5 + 0.5, sd.z * 0.5 + 0.5, 1.0)
+  )
+}
+
+@fragment fn fs_skin(fin: SkinVsOut) -> Vec4 {
+  return Vec4(fin.normal_rgb.xyz, fin.dir_rgb.x)
+}
