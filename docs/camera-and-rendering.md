@@ -47,7 +47,7 @@ screenToWorldRayInto(rayOrigin, rayDir, ndcX, ndcY, invViewProj);
 
 ## 3-Pass GPU Frustum Culling (`core/render/cull.ts` & `cull.hull`)
 
-`createGpuFrustumCuller` compiles `core/render/cull.hull?compute` to cull up to `CULL_MAX_ITEMS` (`2048`) items into up to `CULL_MAX_BATCHES` (`8`) indirect draw batches completely on the GPU:
+`createGpuFrustumCuller` compiles `core/render/cull.hull?compute` to cull up to `CULL_MAX_ITEMS` (`CullVisible.cap`, default `2048`) items into up to `CULL_MAX_BATCHES` (`8`) indirect draw batches completely on the GPU:
 
 1. **Pass 1 (`cull_reset_batches`)** — Resets each batch's `instanceCount` to `0`.
 2. **Pass 2 (`cull_transforms` or `cull_items`)** — Tests bounding spheres against the 5 or 6 frustum planes extracted from `viewProj`, atomically appends surviving indices into `CullVisible.indices[batchIdx * batchStride + slot]`, and increments `CullIndirect.args[batch * 5 + 1]`.
@@ -87,7 +87,7 @@ CPU-side frustum helpers are also available in `core/render/frustum.ts`: `extrac
 `createCoreRenderTargets(device, width, height, format, msaaCount = 4, opts?)` allocates `depth24plus` + optional 4× MSAA color textures transactionally (zero leaks on failure). Pass `{ sampleableDepth: true }` when depth needs `TEXTURE_BINDING` usage (soft particles, SSAO, water depth fade). Tear down with `destroyCoreRenderTargets(targets)`.
 
 ### `core/render/debug.ts`
-`createDebugLinePass({ device, targetFormat, sampleCount?, depthFormat?, depthCompare? })` renders up to 512 world-space line segments straight from `core/slab.hull`'s `DebugDraws` bytes via `debug.hull?render`:
+`createDebugLinePass({ device, targetFormat, sampleCount?, depthFormat?, depthCompare? })` renders up to `DebugDraws.cap` (default `512`) world-space line segments straight from `core/slab.hull`'s `DebugDraws` bytes via `debug.hull?render`:
 
 ```ts
 const debugPass = createDebugLinePass({ device, targetFormat: format, sampleCount: 4 });

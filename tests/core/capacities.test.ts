@@ -74,6 +74,38 @@ describe("Hull 0.7.0 capacities & core/surface.hull", () => {
           "  if not surface_is_solid(SurfaceMaterials.flags[511]) {",
           "    return -3",
           "  }",
+          "  // Verify raycast_collider_hit and overlap_sphere work past default 2048 (slots 3000 & 4095)",
+          "  Colliders.len = u32(4096)",
+          "  Colliders.pos_x[10] = 20.0",
+          "  Colliders.pos_y[10] = 0.0",
+          "  Colliders.pos_z[10] = 0.0",
+          "  Colliders.half_x[10] = 1.0",
+          "  Colliders.half_y[10] = 1.0",
+          "  Colliders.half_z[10] = 1.0",
+          "  Colliders.radius[10] = 1.5",
+          "  Colliders.layer[10] = u32(2)",
+          "  Colliders.mask[10] = u32(1)",
+          "  Colliders.prop_flags[10] = u32(1)",
+          "  Colliders.owner_idx[10] = 10",
+          "  Colliders.pos_x[4095] = 8.0",
+          "  Colliders.pos_y[4095] = 0.0",
+          "  Colliders.pos_z[4095] = 0.0",
+          "  Colliders.half_x[4095] = 1.0",
+          "  Colliders.half_y[4095] = 1.0",
+          "  Colliders.half_z[4095] = 1.0",
+          "  Colliders.radius[4095] = 1.5",
+          "  Colliders.layer[4095] = u32(2)",
+          "  Colliders.mask[4095] = u32(1)",
+          "  Colliders.prop_flags[4095] = u32(1)",
+          "  Colliders.owner_idx[4095] = 4095",
+          "  let hit_idx = raycast_collider_hit(0.0, 0.0, 0.0, 30.0, 0.0, 0.0, 1.0, u32(2), -1)",
+          "  if hit_idx != 4095 or RayHit.hit[0] != u32(1) or RayHit.collider_idx[0] != 4095 {",
+          "    return -4",
+          "  }",
+          "  let ov = overlap_sphere(8.0, 0.0, 0.0, 1.0, u32(2), -1)",
+          "  if ov != 1 or RayHit.collider_idx[0] != 4095 {",
+          "    return -5",
+          "  }",
           "  return i32(SurfaceMaterials.cap) + i32(Transforms.cap) + i32(Contacts.cap)",
           "}",
           "",
@@ -202,6 +234,37 @@ describe("Hull 0.7.0 capacities & core/surface.hull", () => {
         tmp,
       );
       expect(readFileSync(join(poolOut, "structs.wgsl"), "utf8")).toContain("array<vec4<f32>, 1024>");
+
+      // Particle renderer must compile cleanly when VfxParticles shrinks to 1024 and scales up to 8192
+      const renderSmallOut = join(tmp, "particle-render-1024");
+      runHull(["check", `--capacities-from=${cfgPath}`, join(ENGINE_ROOT, "parts/particles/render.hull")], tmp);
+      runHull(
+        ["build", join(ENGINE_ROOT, "parts/particles/render.hull"), "--target=wasm", "--format=esm", `--capacities-from=${cfgPath}`, `--out=${renderSmallOut}`],
+        tmp,
+      );
+      expect(readFileSync(join(renderSmallOut, "structs.wgsl"), "utf8")).toContain("array<vec4<f32>, 1024>");
+      expect(readFileSync(join(renderSmallOut, "render.wgsl"), "utf8")).toContain("1023");
+
+      const cfgBigPath = join(tmp, "big.config.hull");
+      writeFileSync(cfgBigPath, "config { capacities { VfxParticles: 8192 } }\n", "utf8");
+      const renderBigOut = join(tmp, "particle-render-8192");
+      runHull(["check", `--capacities-from=${cfgBigPath}`, join(ENGINE_ROOT, "parts/particles/render.hull")], tmp);
+      runHull(
+        ["build", join(ENGINE_ROOT, "parts/particles/render.hull"), "--target=wasm", "--format=esm", `--capacities-from=${cfgBigPath}`, `--out=${renderBigOut}`],
+        tmp,
+      );
+      expect(readFileSync(join(renderBigOut, "structs.wgsl"), "utf8")).toContain("array<vec4<f32>, 8192>");
+      expect(readFileSync(join(renderBigOut, "render.wgsl"), "utf8")).toContain("8191");
+
+      // Fixtures (arena.hull + arena_render.hull) check cleanly when shrunk to 1024
+      const cfgShrinkPath = join(tmp, "shrink.config.hull");
+      writeFileSync(
+        cfgShrinkPath,
+        "config { capacities { Transforms: 1024, Colliders: 1024, CullVisible: 1024, CullItems: 1024 } }\n",
+        "utf8",
+      );
+      runHull(["check", `--capacities-from=${cfgShrinkPath}`, join(ENGINE_ROOT, "tests/fixtures/arena/arena.hull")], tmp);
+      runHull(["check", `--capacities-from=${cfgShrinkPath}`, join(ENGINE_ROOT, "tests/fixtures/arena/arena_render.hull")], tmp);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

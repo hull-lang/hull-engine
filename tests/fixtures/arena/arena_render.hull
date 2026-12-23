@@ -26,7 +26,8 @@ uniform hull ArenaUniforms[1] {
   t: Transforms,
   vis: CullVisible,
 ) -> ArenaVsOut {
-  let idx = vis.indices[ii & u32(2047)] & u32(2047)
+  let vis_slot = min(ii, u32(vis.cap) - u32(1))
+  let idx = min(vis.indices[vis_slot], u32(t.cap) - u32(1))
   let face = vi / u32(6)
   let corner = vi % u32(6)
 

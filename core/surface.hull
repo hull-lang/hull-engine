@@ -1,6 +1,6 @@
 // Domain-neutral data-driven surface material lookup table for @hull-lang/engine.
-// Drives baseline physics (friction, restitution, drag) and PBR shading properties
-// with an open `flags` bitmask (`bit 0 = SOLID`; bits 1..31 are game-defined).
+// Provides baseline physics (friction, restitution, drag) and PBR shading properties
+// for games to read, with an open `flags` bitmask (`bit 0 = SOLID`; bits 1..31 game-defined).
 // Override table size per workspace via `.config.hull` `capacities { SurfaceMaterials: N }`.
 //
 // Surface flag bit constants:

@@ -1,5 +1,5 @@
 // Domain-neutral debug line-list render shader compiled via `.hull?render`.
-// Reads DebugDraws[512, ring] storage buffer directly with zero hand-written WGSL.
+// Reads DebugDraws[DebugDraws.cap, ring] storage buffer directly with zero hand-written WGSL.
 
 use "../slab.hull"
 

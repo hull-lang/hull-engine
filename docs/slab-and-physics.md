@@ -73,8 +73,8 @@ let clear = clearance_at(x, y, z, r)
 // Tests dynamic SOLID bodies (layer 1) against:
 //   - static SOLID obstacles (layer 2): 3D sphere vs rotated OBB (when half_x/y/z set) or 3D sphere vs sphere
 //   - dynamic SOLID bodies (layer 1): Y-gated 3D sphere/capsule collisions
-// Appends contacts into Contacts[512, ring] (kind=1 dyn-dyn, kind=2 dyn-static).
-// Returns total contacts detected (values > 512 signal ring saturation).
+// Appends contacts into Contacts[Contacts.cap, ring] (kind=1 dyn-dyn, kind=2 dyn-static).
+// Returns total contacts detected (values > Contacts.cap signal ring saturation).
 let detected = resolve_solid_collisions()
 ```
 

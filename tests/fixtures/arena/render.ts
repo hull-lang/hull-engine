@@ -40,7 +40,7 @@ export interface ArenaProgramLike extends HullMemoryProgramLike {
       readonly target_z: Float32Array;
       readonly fov: Float32Array;
     };
-    readonly Transforms: { readonly len: number };
+    readonly Transforms: { readonly len: number; readonly cap: number };
     readonly DebugDraws: { readonly len: number };
   };
 }
@@ -264,7 +264,7 @@ export class ArenaRenderer {
     u[24] = prog.tables.Clock.sim_time[0] ?? 0; u[25] = 0; u[26] = 0; u[27] = 0;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, u.buffer, u.byteOffset, u.byteLength);
 
-    const instanceCount = Math.max(0, Math.min(2048, prog.tables.Transforms.len));
+    const instanceCount = Math.max(0, Math.min(prog.tables.Transforms.cap, prog.tables.Transforms.len));
     this.tableBuffers.uploadTable(prog, "Transforms", {
       activeRows: instanceCount,
       revision: prog.tables.Clock.tick[0] ?? 0,

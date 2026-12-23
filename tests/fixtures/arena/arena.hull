@@ -75,7 +75,7 @@ hull Bolts[64] {
 fn sync_colliders() {
   for b in 0..2 {
     let ci = Bots.collider_idx[b]
-    if ci >= 0 and ci < 2048 {
+    if ci >= 0 and ci < i32(Colliders.cap) {
       Colliders.pos_x[ci] = Bots.pos_x[b]
       Colliders.pos_y[ci] = Bots.pos_y[b]
       Colliders.pos_z[ci] = Bots.pos_z[b]

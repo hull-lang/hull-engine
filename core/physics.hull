@@ -309,7 +309,7 @@ fn raycast_collider_hit(
     }
   }
 
-  if best_idx >= 0 and best_idx < 2048 {
+  if best_idx >= 0 and best_idx < col_cap {
     RayHit.hit[0] = u32(1)
     RayHit.t[0] = best_t
     RayHit.px[0] = ox + dx * best_t
@@ -332,7 +332,7 @@ fn raycast_collider_hit(
     RayHit.collider_idx[0] = -1
     RayHit.owner_idx[0] = -1
   }
-  return clamp(best_idx, -1, 2047)
+  return clamp(best_idx, -1, col_cap - 1)
 }
 
 // Sphere overlap query against layer-masked Colliders.
@@ -491,7 +491,7 @@ fn clearance_to_circle(
 
 // Opt-in helper for games with circular arena boundaries: emits kind=3 contacts
 // for dynamic SOLID colliders (layer 1) exceeding `arena_radius` around (cx, cz).
-// Returns total boundary contacts detected (may exceed 512 on saturation).
+// Returns total boundary contacts detected (may exceed Contacts.cap on saturation).
 fn emit_circle_bounds_contacts(cx: f32, cz: f32, arena_radius: f32) -> i32 {
   let mut emitted: i32 = 0
   let col_cap = i32(Colliders.cap)
