@@ -12,7 +12,6 @@ export const oceanShader: string = rawOceanShader;
 export const OCEAN_ENTRY_POINTS: { readonly vs_ocean: "vs_ocean"; readonly fs_ocean: "fs_ocean" } = RAW_OCEAN_ENTRY_POINTS;
 export const OCEAN_ENTRY_BINDINGS: { readonly vs_ocean: ShaderBindingMap; readonly fs_ocean: ShaderBindingMap } = RAW_OCEAN_ENTRY_BINDINGS;
 export const OCEAN_STRUCT_SIZES: {
-  readonly WaveParamsSlab: number;
   readonly OceanUniformsUniform: number;
   readonly OceanVsOut: number;
 } = RAW_OCEAN_STRUCT_SIZES;

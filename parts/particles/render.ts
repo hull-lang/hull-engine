@@ -14,7 +14,6 @@ export const PARTICLE_RENDER_ENTRY_POINTS: { readonly vs_particles: "vs_particle
 export const PARTICLE_RENDER_ENTRY_BINDINGS: { readonly vs_particles: ShaderBindingMap; readonly fs_particles: ShaderBindingMap } = RAW_PARTICLE_RENDER_ENTRY_BINDINGS;
 export const PARTICLE_RENDER_STRUCT_SIZES: {
   readonly VfxParticlesSlab: number;
-  readonly VfxStepUniformsUniform: number;
   readonly ParticleRenderUniformsUniform: number;
   readonly ParticleVsOut: number;
 } = RAW_PARTICLE_RENDER_STRUCT_SIZES;

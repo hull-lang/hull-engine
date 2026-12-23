@@ -48,10 +48,10 @@
     "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.7.0"
+    "@hull-lang/sdk": "^0.8.0"
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.7.0",
+    "@hull-lang/vite": "^0.8.0",
     "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",
