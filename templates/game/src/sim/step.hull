@@ -1,0 +1,346 @@
+// Layer 2 (Sim): deterministic Wasm simulation built over `@hull-lang/engine`.
+// Zero host dependencies; every tick is bit-exact across rollback and reset.
+
+use "@hull-lang/engine/core/slab.hull"
+use "@hull-lang/engine/core/physics.hull"
+use "@hull-lang/engine/core/surface.hull"
+use "../content/defs.hull"
+use "./schema.hull"
+
+fn sync_player_collider() {
+  let ci = Actors.collider_idx[0]
+  if ci >= 0 and ci < i32(Colliders.cap) {
+    Colliders.pos_x[ci] = Actors.pos_x[0]
+    Colliders.pos_y[ci] = Actors.pos_y[0]
+    Colliders.pos_z[ci] = Actors.pos_z[0]
+    Colliders.yaw[ci] = Actors.yaw[0]
+  }
+}
+
+fn sync_scene_transforms() {
+  // Slot 0: floor slab
+  Transforms.pos_x[0] = 0.0
+  Transforms.pos_y[0] = -0.25
+  Transforms.pos_z[0] = 0.0
+  Transforms.yaw[0] = 0.0
+  Transforms.pitch[0] = 0.0
+  Transforms.roll[0] = 0.0
+  Transforms.scale[0] = 1.0
+  Transforms.flags[0] = u32(1)
+
+  // Slots 1..actor_count: 1-to-1 mapping for artifact-free prev -> curr interpolation
+  let mut count = i32(GameState.actor_count[0])
+  let max_actors = i32(Actors.cap)
+  if count > max_actors {
+    count = max_actors
+  }
+  for i in 0..count {
+    let ti = 1 + i
+    if ti < i32(Transforms.cap) {
+      Transforms.pos_x[ti] = Actors.pos_x[i]
+      Transforms.pos_y[ti] = Actors.pos_y[i]
+      Transforms.pos_z[ti] = Actors.pos_z[i]
+      Transforms.yaw[ti] = Actors.yaw[i]
+      Transforms.pitch[ti] = 0.0
+      Transforms.roll[ti] = 0.0
+      if Actors.phase[i] != ActorPhase.Inactive {
+        Transforms.scale[ti] = 1.0
+        Transforms.flags[ti] = Actors.surface_id[i]
+      } else {
+        Transforms.scale[ti] = 0.0
+        Transforms.flags[ti] = u32(0)
+      }
+    }
+  }
+  Transforms.len = u32(1 + count)
+}
+
+fn snapshot_camera() {
+  CameraPrev.len = u32(1)
+  CameraPrev.pos_x[0] = Camera.pos_x[0]
+  CameraPrev.pos_y[0] = Camera.pos_y[0]
+  CameraPrev.pos_z[0] = Camera.pos_z[0]
+  CameraPrev.target_x[0] = Camera.target_x[0]
+  CameraPrev.target_y[0] = Camera.target_y[0]
+  CameraPrev.target_z[0] = Camera.target_z[0]
+}
+
+fn update_follow_camera(dt: f32) {
+  let target_x = Actors.pos_x[0]
+  let target_y = Actors.pos_y[0] + 0.6
+  let target_z = Actors.pos_z[0]
+  let desired_x = target_x
+  let desired_y = 14.5
+  let desired_z = target_z + 19.5
+  let blend = clamp(6.0 * dt, 0.0, 1.0)
+  Camera.pos_x[0] = Camera.pos_x[0] + (desired_x - Camera.pos_x[0]) * blend
+  Camera.pos_y[0] = Camera.pos_y[0] + (desired_y - Camera.pos_y[0]) * blend
+  Camera.pos_z[0] = Camera.pos_z[0] + (desired_z - Camera.pos_z[0]) * blend
+  Camera.target_x[0] = Camera.target_x[0] + (target_x - Camera.target_x[0]) * blend
+  Camera.target_y[0] = Camera.target_y[0] + (target_y - Camera.target_y[0]) * blend
+  Camera.target_z[0] = Camera.target_z[0] + (target_z - Camera.target_z[0]) * blend
+}
+
+pub action reset_game(seed: u32, dt: f32) {
+  let mut clamped_dt: f32 = 0.016666668
+  if dt > 0.0 {
+    clamped_dt = clamp(dt, 0.001, 0.1)
+  }
+  core_reset_slab(seed, clamped_dt)
+  core_init_surface_materials()
+
+  let def_cap = i32(ArchetypeDefs.cap)
+  for d in 0..def_cap {
+    ArchetypeDefs.kind[d] = ArchetypeKind.Player
+    ArchetypeDefs.radius[d] = 0.0
+    ArchetypeDefs.half_x[d] = 0.0
+    ArchetypeDefs.half_y[d] = 0.0
+    ArchetypeDefs.half_z[d] = 0.0
+    ArchetypeDefs.move_speed[d] = 0.0
+    ArchetypeDefs.surface_id[d] = u32(0)
+  }
+  ArchetypeDefs.len = u32(0)
+  populate_defs_game()
+
+  GameState.len = u32(1)
+  GameState.seed[0] = seed
+  GameState.actor_count[0] = u32(9)
+  GameState.pillar_count[0] = u32(4)
+  GameState.beacon_count[0] = u32(4)
+  GameState.arena_half_extent[0] = 14.5
+  GameState.dash_count[0] = u32(0)
+
+  let actor_cap = i32(Actors.cap)
+  for i in 0..actor_cap {
+    Actors.pos_x[i] = 0.0
+    Actors.pos_y[i] = 0.0
+    Actors.pos_z[i] = 0.0
+    Actors.vel_x[i] = 0.0
+    Actors.vel_z[i] = 0.0
+    Actors.yaw[i] = 0.0
+    Actors.dash_timer[i] = 0.0
+    Actors.dash_cd[i] = 0.0
+    Actors.phase[i] = ActorPhase.Inactive
+    Actors.archetype_id[i] = u32(0)
+    Actors.surface_id[i] = u32(0)
+    Actors.collider_idx[i] = -1
+  }
+
+  // Actor 0: Player at origin facing forward (-Z, away from camera)
+  Actors.len = u32(9)
+  Actors.pos_x[0] = 0.0
+  Actors.pos_y[0] = ArchetypeDefs.half_y[0]
+  Actors.pos_z[0] = 0.0
+  Actors.yaw[0] = 3.14159265
+  Actors.phase[0] = ActorPhase.Idle
+  Actors.archetype_id[0] = u32(0)
+  Actors.surface_id[0] = ArchetypeDefs.surface_id[0]
+  Actors.collider_idx[0] = 0
+
+  // Actors 1..4: 4 static courtyard pillars
+  Actors.pos_x[1] = -6.0
+  Actors.pos_z[1] = -6.0
+  Actors.pos_x[2] = 6.0
+  Actors.pos_z[2] = -6.0
+  Actors.pos_x[3] = -6.0
+  Actors.pos_z[3] = 6.0
+  Actors.pos_x[4] = 6.0
+  Actors.pos_z[4] = 6.0
+  for p in 0..4 {
+    let ai = 1 + p
+    Actors.pos_y[ai] = ArchetypeDefs.half_y[1]
+    Actors.phase[ai] = ActorPhase.Idle
+    Actors.archetype_id[ai] = u32(1)
+    Actors.surface_id[ai] = ArchetypeDefs.surface_id[1]
+    Actors.collider_idx[ai] = 1 + p
+  }
+
+  // Actors 5..8: 4 orbiting beacons (radius 11.5 clears pillars at (+/-6, +/-6))
+  let tau: f32 = 6.2831853
+  for b in 0..4 {
+    let ai = 5 + b
+    let ang = f32(b) * (tau * 0.25)
+    Actors.pos_x[ai] = cos(ang) * 11.5
+    Actors.pos_y[ai] = 1.4
+    Actors.pos_z[ai] = sin(ang) * 11.5
+    Actors.yaw[ai] = ang
+    Actors.phase[ai] = ActorPhase.Moving
+    Actors.archetype_id[ai] = u32(2)
+    Actors.surface_id[ai] = ArchetypeDefs.surface_id[2]
+    Actors.collider_idx[ai] = -1
+  }
+
+  // Register Colliders: slot 0 = dynamic player (layer 1), slots 1..4 = static pillars (layer 2)
+  Colliders.len = u32(5)
+  Colliders.pos_x[0] = Actors.pos_x[0]
+  Colliders.pos_y[0] = Actors.pos_y[0]
+  Colliders.pos_z[0] = Actors.pos_z[0]
+  Colliders.half_x[0] = ArchetypeDefs.half_x[0]
+  Colliders.half_y[0] = ArchetypeDefs.half_y[0]
+  Colliders.half_z[0] = ArchetypeDefs.half_z[0]
+  Colliders.yaw[0] = Actors.yaw[0]
+  Colliders.radius[0] = ArchetypeDefs.radius[0]
+  Colliders.layer[0] = u32(1)
+  Colliders.mask[0] = u32(3)
+  Colliders.prop_flags[0] = u32(1)
+  Colliders.owner_idx[0] = 0
+
+  for p in 0..4 {
+    let ai = 1 + p
+    let ci = 1 + p
+    Colliders.pos_x[ci] = Actors.pos_x[ai]
+    Colliders.pos_y[ci] = Actors.pos_y[ai]
+    Colliders.pos_z[ci] = Actors.pos_z[ai]
+    Colliders.half_x[ci] = ArchetypeDefs.half_x[1]
+    Colliders.half_y[ci] = ArchetypeDefs.half_y[1]
+    Colliders.half_z[ci] = ArchetypeDefs.half_z[1]
+    Colliders.yaw[ci] = 0.0
+    Colliders.radius[ci] = ArchetypeDefs.radius[1]
+    Colliders.layer[ci] = u32(2)
+    Colliders.mask[ci] = u32(1)
+    Colliders.prop_flags[ci] = u32(1)
+    Colliders.owner_idx[ci] = ai
+  }
+
+  // Frame the arena in Camera[0] from +Z looking toward -Z (+X is screen right, -Z is screen up)
+  Camera.mode[0] = u32(0)
+  Camera.pos_x[0] = 0.0
+  Camera.pos_y[0] = 14.5
+  Camera.pos_z[0] = 19.5
+  Camera.target_x[0] = 0.0
+  Camera.target_y[0] = 1.3
+  Camera.target_z[0] = 0.0
+  Camera.fov[0] = 0.78
+  Camera.near[0] = 0.25
+  Camera.far[0] = 200.0
+
+  sync_scene_transforms()
+  core_snapshot_transforms()
+  snapshot_camera()
+}
+
+pub action set_player_input(ax: f32, ay: f32, buttons: u32) {
+  Input.axis_x[0] = clamp(ax, -1.0, 1.0)
+  Input.axis_y[0] = clamp(ay, -1.0, 1.0)
+  Input.buttons[0] = buttons
+  Input.len = u32(1)
+}
+
+fn step_game_impl() {
+  core_snapshot_transforms()
+  snapshot_camera()
+  core_clear_frame_events()
+
+  let dt = Clock.sim_dt[0]
+  let next_tick = wrapping_add(Clock.tick[0], u32(1))
+  Clock.tick[0] = next_tick
+  Clock.sim_time[0] = f32(next_tick) * dt
+  let sim_t = Clock.sim_time[0]
+
+  // Update player cooldowns and dash phase
+  if Actors.dash_cd[0] > 0.0 {
+    Actors.dash_cd[0] = max(Actors.dash_cd[0] - dt, 0.0)
+  }
+  if Actors.dash_timer[0] > 0.0 {
+    Actors.dash_timer[0] = max(Actors.dash_timer[0] - dt, 0.0)
+  }
+
+  let ax = Input.axis_x[0]
+  let ay = Input.axis_y[0]
+  let mag_sq = ax * ax + ay * ay
+  let mut dir_x: f32 = 0.0
+  let mut dir_z: f32 = 0.0
+  if mag_sq > 0.0001 {
+    let mag = sqrt(mag_sq)
+    let scale = min(mag, 1.0) / mag
+    dir_x = ax * scale
+    dir_z = -ay * scale
+    Actors.yaw[0] = atan2(dir_x, dir_z)
+  }
+
+  let dash_pressed = (Input.buttons[0] & u32(1)) != u32(0)
+  if dash_pressed and Actors.dash_cd[0] <= 0.0 {
+    Actors.dash_timer[0] = 0.16
+    Actors.dash_cd[0] = 0.75
+    GameState.dash_count[0] = wrapping_add(GameState.dash_count[0], u32(1))
+  }
+
+  let base_speed = ArchetypeDefs.move_speed[0]
+  let mut speed = base_speed
+  if Actors.dash_timer[0] > 0.0 {
+    speed = base_speed * 2.2
+    if mag_sq <= 0.0001 {
+      dir_x = sin(Actors.yaw[0])
+      dir_z = cos(Actors.yaw[0])
+    }
+    Actors.phase[0] = ActorPhase.Dashing
+  } else if mag_sq > 0.01 {
+    Actors.phase[0] = ActorPhase.Moving
+  } else {
+    Actors.phase[0] = ActorPhase.Idle
+  }
+
+  let blend = clamp(10.0 * dt, 0.0, 1.0)
+  Actors.vel_x[0] = Actors.vel_x[0] + (dir_x * speed - Actors.vel_x[0]) * blend
+  Actors.vel_z[0] = Actors.vel_z[0] + (dir_z * speed - Actors.vel_z[0]) * blend
+  Actors.pos_x[0] = Actors.pos_x[0] + Actors.vel_x[0] * dt
+  Actors.pos_z[0] = Actors.pos_z[0] + Actors.vel_z[0] * dt
+
+  // Clamp player inside courtyard bounds
+  let bound = GameState.arena_half_extent[0]
+  Actors.pos_x[0] = clamp(Actors.pos_x[0], -bound, bound)
+  Actors.pos_z[0] = clamp(Actors.pos_z[0], -bound, bound)
+
+  // Resolve solid collisions against static courtyard pillars
+  sync_player_collider()
+  let _contacts = resolve_solid_collisions()
+  let c_cap = i32(Contacts.cap)
+  let mut c_count = i32(Contacts.len)
+  if c_count > c_cap {
+    c_count = c_cap
+  }
+  for c in 0..c_count {
+    if Contacts.a_idx[c] == 0 {
+      let nx = Contacts.nx[c]
+      let nz = Contacts.nz[c]
+      let pen = Contacts.penetration[c]
+      Actors.pos_x[0] = clamp(Actors.pos_x[0] + nx * pen, -bound, bound)
+      Actors.pos_z[0] = clamp(Actors.pos_z[0] + nz * pen, -bound, bound)
+      let vn = Actors.vel_x[0] * nx + Actors.vel_z[0] * nz
+      if vn < 0.0 {
+        Actors.vel_x[0] = Actors.vel_x[0] - nx * vn
+        Actors.vel_z[0] = Actors.vel_z[0] - nz * vn
+      }
+    }
+  }
+  sync_player_collider()
+
+  // Animate orbital beacons deterministically (radius 11.5 clears pillars at (+/-6, +/-6))
+  let tau: f32 = 6.2831853
+  let orbit_speed = ArchetypeDefs.move_speed[2]
+  for b in 0..4 {
+    let ai = 5 + b
+    let ang = f32(b) * (tau * 0.25) + sim_t * orbit_speed * 0.45
+    Actors.pos_x[ai] = cos(ang) * 11.5
+    Actors.pos_y[ai] = 1.45 + 0.32 * sin(sim_t * 2.4 + f32(b) * 1.57)
+    Actors.pos_z[ai] = sin(ang) * 11.5
+    Actors.yaw[ai] = wrap_angle(ang + sim_t * 1.4)
+  }
+
+  update_follow_camera(dt)
+  sync_scene_transforms()
+}
+
+pub action step_game() {
+  step_game_impl()
+}
+
+// Deterministic input-driven step for rollback and reset-leak proofs: moves the player
+// diagonally into the (+6, -6) pillar while dashing so all player/physics state mutates.
+pub action step_game_scripted() {
+  Input.axis_x[0] = 0.75
+  Input.axis_y[0] = 0.75
+  Input.buttons[0] = u32(1)
+  Input.len = u32(1)
+  step_game_impl()
+}

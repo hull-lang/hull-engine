@@ -1,0 +1,174 @@
+// Layer 4 (Render): typed `.hull` vertex + fragment shader (zero hand-written `.wgsl`).
+// Pulls vertex geometry from MegaBuf (`MeshVerts` + `MeshIndices`), reads interpolated
+// `Transforms` and `SurfaceMaterials`, and applies directional + rim lighting with ACES tonemap.
+
+use "@hull-lang/engine/core/slab.hull"
+use "@hull-lang/engine/core/surface.hull"
+
+uniform hull SceneU[1] {
+  cam_pos: Vec4
+  flags0: Vec4
+  sun_dir: Vec4
+  view_proj: Mat4
+}
+
+gpu hull MeshVerts[512] {
+  pos: [512]Vec4
+  nrm: [512]Vec4
+  uvc: [512]Vec4
+}
+
+gpu hull MeshIndices[2048] {
+  idx: [2048]u32
+}
+
+@varying
+struct VsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) wp: Vec3
+  @location(1) normal: Vec3
+  @location(2) color: Vec4
+  @location(3) mat_params: Vec4
+}
+
+@shared
+fn aces_tonemap(x: Vec3, exposure: f32) -> Vec3 {
+  let r = max(x, Vec3(0.0)) * exposure
+  let num = r * (r * 2.51 + Vec3(0.03))
+  let den = r * (r * 2.43 + Vec3(0.59)) + Vec3(0.14)
+  return clamp(num / den, Vec3(0.0), Vec3(1.0))
+}
+
+@vertex
+fn vs_main(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneU,
+  t: Transforms,
+  sm: SurfaceMaterials,
+  mv: MeshVerts,
+  mi: MeshIndices
+) -> VsOut {
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let t_idx = min(ii, u32(t.cap) - u32(1))
+
+  let lp = mv.pos[v_idx].xyz
+  let ln = mv.nrm[v_idx].xyz
+  let uvc = mv.uvc[v_idx]
+
+  let fl = t.flags[t_idx]
+  let sc = select(0.0, t.scale[t_idx], fl != u32(0))
+  let alpha = clamp(u.sun_dir.w, 0.0, 1.0)
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let prev_yaw = t.prev_yaw[t_idx]
+  let raw_dyaw = t.yaw[t_idx] - prev_yaw
+  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
+  let yaw = prev_yaw + wrapped_dyaw * alpha
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+
+  let px = mix(t.prev_pos_x[t_idx], t.pos_x[t_idx], alpha)
+  let py = mix(t.prev_pos_y[t_idx], t.pos_y[t_idx], alpha)
+  let pz = mix(t.prev_pos_z[t_idx], t.pos_z[t_idx], alpha)
+
+  let sx = lp.x * sc
+  let sy_pos = lp.y * sc
+  let sz = lp.z * sc
+  let wx = px + sx * cy + sz * sy
+  let wy = py + sy_pos
+  let wz = pz - sx * sy + sz * cy
+
+  let wnx = ln.x * cy + ln.z * sy
+  let wny = ln.y
+  let wnz = -ln.x * sy + ln.z * cy
+
+  let mat_id = min(fl, u32(sm.cap) - u32(1))
+  let sc_u32 = sm.color_u32[mat_id]
+  let mat_srgb = Vec3(
+    f32(sc_u32 & u32(255)) / 255.0,
+    f32((sc_u32 >> u32(8)) & u32(255)) / 255.0,
+    f32((sc_u32 >> u32(16)) & u32(255)) / 255.0
+  )
+  let v_u32 = bitcast_u32(uvc.z)
+  let vert_srgb = Vec3(
+    f32(v_u32 & u32(255)) / 255.0,
+    f32((v_u32 >> u32(8)) & u32(255)) / 255.0,
+    f32((v_u32 >> u32(16)) & u32(255)) / 255.0
+  )
+  // Decode sRGB color bytes into linear space before lighting + ACES tonemap
+  let mat_rgb = Vec3(pow(mat_srgb.x, 2.2), pow(mat_srgb.y, 2.2), pow(mat_srgb.z, 2.2))
+  let vert_rgb = Vec3(pow(vert_srgb.x, 2.2), pow(vert_srgb.y, 2.2), pow(vert_srgb.z, 2.2))
+  let albedo = mat_rgb * vert_rgb
+  let is_floor = select(0.0, 1.0, fl == u32(1))
+
+  let wp = Vec3(wx, wy, wz)
+  let cp = u.view_proj * Vec4(wp, 1.0)
+  return VsOut(
+    cp,
+    wp,
+    normalize(Vec3(wnx, wny, wnz)),
+    Vec4(albedo, 1.0),
+    Vec4(sm.roughness[mat_id], sm.metallic[mat_id], is_floor, 0.0)
+  )
+}
+
+@fragment
+fn fs_main(fin: VsOut, u: SceneU) -> Vec4 {
+  // Unconditional derivatives for WGSL derivative uniformity
+  let gx_coord = fin.wp.x * 0.5
+  let gz_coord = fin.wp.z * 0.5
+  let fw_x = max(fwidth(gx_coord), 0.0005)
+  let fw_z = max(fwidth(gz_coord), 0.0005)
+  let gx = abs(fract(gx_coord - 0.5) - 0.5) / fw_x
+  let gz = abs(fract(gz_coord - 0.5) - 0.5) / fw_z
+  let grid = 1.0 - min(min(gx, gz), 1.0)
+  let floor_mask = step(0.5, fin.mat_params.z)
+
+  let grid_col = fin.color.rgb * 1.38 + Vec3(0.03, 0.04, 0.06)
+  let albedo = mix(fin.color.rgb, mix(fin.color.rgb, grid_col, grid * 0.45), floor_mask)
+
+  // Directional sun + hemisphere ambient + Blinn-Phong specular + Fresnel rim
+  let n = normalize(fin.normal)
+  let to_cam = u.cam_pos.xyz - fin.wp
+  let v = to_cam / max(length(to_cam), 0.0001)
+  let sun_dir = normalize(u.sun_dir.xyz)
+  let ndl = max(dot(n, sun_dir), 0.0)
+  let half_vec = sun_dir + v
+  let h = half_vec / max(length(half_vec), 0.0001)
+  let ndh = max(dot(n, h), 0.0)
+
+  let rough = clamp(fin.mat_params.x, 0.08, 1.0)
+  let metal = clamp(fin.mat_params.y, 0.0, 1.0)
+  let shininess = mix(96.0, 12.0, rough)
+  let spec_tint = mix(Vec3(1.0, 0.98, 0.94), albedo, metal)
+  let spec = spec_tint * (pow(ndh, shininess) * mix(0.55, 0.08, rough))
+
+  let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0)
+  let ambient = mix(Vec3(0.10, 0.12, 0.17), Vec3(0.32, 0.40, 0.52), hemi_t)
+  let sun_col = Vec3(1.15, 1.08, 0.98)
+
+  let ndv = clamp(dot(n, v), 0.0, 1.0)
+  let rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0) * (1.0 - floor_mask) * 0.42
+  let rim_col = mix(Vec3(0.42, 0.72, 0.98), albedo, 0.55) * rim
+
+  let lit = albedo * (ambient + sun_col * ndl) + spec + rim_col
+
+  // Distance fog
+  let dist = distance(u.cam_pos.xyz, fin.wp)
+  let fog_t = smoothstep(u.flags0.z, u.flags0.w, dist)
+  let fog_col = Vec3(0.08, 0.11, 0.16)
+  let fogged = mix(lit, fog_col, fog_t)
+
+  // ACES filmic tonemap + optional linear -> sRGB encode
+  let mapped = aces_tonemap(fogged, u.flags0.y)
+  let inv_gamma: f32 = 0.45454545
+  let srgb = Vec3(
+    pow(clamp(mapped.x, 0.0, 1.0), inv_gamma),
+    pow(clamp(mapped.y, 0.0, 1.0), inv_gamma),
+    pow(clamp(mapped.z, 0.0, 1.0), inv_gamma)
+  )
+  let out_rgb = mix(mapped, srgb, step(0.5, u.flags0.x))
+  return Vec4(out_rgb, fin.color.a)
+}

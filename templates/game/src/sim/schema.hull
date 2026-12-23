@@ -1,0 +1,46 @@
+// Layer 2 (Sim Schema): compact game state tables and state enums (< 200 lines).
+// Model discrete entity lifecycles with `enum` rather than parallel boolean flags.
+
+@budget(hull_kb: 256, tables: 16)
+
+enum ActorPhase {
+  Inactive
+  Idle
+  Moving
+  Dashing
+}
+
+hull GameState[1] {
+  seed: u32
+  actor_count: u32
+  pillar_count: u32
+  beacon_count: u32
+  arena_half_extent: f32
+  dash_count: u32
+}
+
+// Previous-tick camera pose snapshotted beside `core_snapshot_transforms()` so >60 Hz
+// render interpolation stays in lockstep with `Transforms` even across multi-substep frames.
+hull CameraPrev[1] {
+  pos_x: f32
+  pos_y: f32
+  pos_z: f32
+  target_x: f32
+  target_y: f32
+  target_z: f32
+}
+
+hull Actors[64] {
+  pos_x: [64]f32
+  pos_y: [64]f32
+  pos_z: [64]f32
+  vel_x: [64]f32
+  vel_z: [64]f32
+  yaw: [64]f32
+  dash_timer: [64]f32
+  dash_cd: [64]f32
+  phase: [64]ActorPhase
+  archetype_id: [64]u32
+  surface_id: [64]u32
+  collider_idx: [64]i32
+}

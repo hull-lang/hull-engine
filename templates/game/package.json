@@ -1,0 +1,25 @@
+{
+  "name": "hull-game-starter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "hull-vite types && tsc --noEmit && vite build",
+    "fmt": "hull fmt --check src/content/defs.hull src/sim/schema.hull src/sim/step.hull src/render/scene.hull",
+    "check": "hull fmt --check src/content/defs.hull src/sim/schema.hull src/sim/step.hull src/render/scene.hull && hull check --budget src/sim/step.hull && hull check src/render/scene.hull",
+    "verify:det": "hull run src/sim/step.hull --rollback-check=\"reset_game(42,0.016666668):step_game_scripted():60:16\" --reset-leak-check=\"reset_game(42,0.016666668):step_game_scripted()\" --json",
+    "types": "hull-vite types",
+    "typecheck": "hull-vite types --check && tsc --noEmit"
+  },
+  "dependencies": {
+    "@hull-lang/engine": "^0.3.0",
+    "@hull-lang/sdk": "^0.8.0"
+  },
+  "devDependencies": {
+    "@hull-lang/vite": "^0.8.0",
+    "@webgpu/types": "^0.1.60",
+    "typescript": "^5.8.0",
+    "vite": "^8.4.4"
+  }
+}
