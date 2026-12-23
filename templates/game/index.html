@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hull Game Starter</title>
+    <style>
+      html, body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0f141f;
+        color: #e6edf7;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      #game-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #hud-status {
+        position: fixed;
+        left: 14px;
+        bottom: 12px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: rgba(15, 20, 31, 0.72);
+        font-size: 12px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+    <div id="hud-status">WASD / Arrows: Move &nbsp;|&nbsp; Space: Dash &nbsp;|&nbsp; R: Reset</div>
+    <script type="module" src="/src/host/main.ts"></script>
+  </body>
+</html>

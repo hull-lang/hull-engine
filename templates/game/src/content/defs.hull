@@ -1,0 +1,89 @@
+// Layer 1 (Content): data-only surface materials and entity archetype definitions.
+// `.config.hull` enforces `data_only: true` here: only `use`, `hull`, `enum`, and pure
+// literal `populate_defs*` actions (no control flow, loops, or arbitrary function calls).
+
+use "@hull-lang/engine/core/surface.hull"
+
+enum ArchetypeKind {
+  Player
+  Pillar
+  Beacon
+}
+
+hull ArchetypeDefs[16] {
+  kind: [16]ArchetypeKind
+  radius: [16]f32
+  half_x: [16]f32
+  half_y: [16]f32
+  half_z: [16]f32
+  move_speed: [16]f32
+  surface_id: [16]u32
+}
+
+pub action populate_defs_game() {
+  // Surface material slots (ABGR packed color_u32: 0xAABBGGRR)
+  // Slot 1: Arena floor (cool slate)
+  SurfaceMaterials.friction[1] = 1.0
+  SurfaceMaterials.restitution[1] = 0.0
+  SurfaceMaterials.drag[1] = 0.0
+  SurfaceMaterials.flags[1] = u32(1)
+  SurfaceMaterials.color_u32[1] = u32(4282924852)
+  SurfaceMaterials.roughness[1] = 0.82
+  SurfaceMaterials.metallic[1] = 0.05
+
+  // Slot 2: Player chassis (vibrant teal)
+  SurfaceMaterials.friction[2] = 0.9
+  SurfaceMaterials.restitution[2] = 0.1
+  SurfaceMaterials.drag[2] = 0.0
+  SurfaceMaterials.flags[2] = u32(1)
+  SurfaceMaterials.color_u32[2] = u32(4293446172)
+  SurfaceMaterials.roughness[2] = 0.34
+  SurfaceMaterials.metallic[2] = 0.25
+
+  // Slot 3: Static pillars (warm sandstone)
+  SurfaceMaterials.friction[3] = 1.0
+  SurfaceMaterials.restitution[3] = 0.05
+  SurfaceMaterials.drag[3] = 0.0
+  SurfaceMaterials.flags[3] = u32(1)
+  SurfaceMaterials.color_u32[3] = u32(4286291664)
+  SurfaceMaterials.roughness[3] = 0.76
+  SurfaceMaterials.metallic[3] = 0.04
+
+  // Slot 4: Orbital beacons (bright amber)
+  SurfaceMaterials.friction[4] = 0.5
+  SurfaceMaterials.restitution[4] = 0.2
+  SurfaceMaterials.drag[4] = 0.0
+  SurfaceMaterials.flags[4] = u32(0)
+  SurfaceMaterials.color_u32[4] = u32(4281515772)
+  SurfaceMaterials.roughness[4] = 0.24
+  SurfaceMaterials.metallic[4] = 0.45
+
+  // Archetype 0: Player
+  ArchetypeDefs.kind[0] = ArchetypeKind.Player
+  ArchetypeDefs.radius[0] = 0.85
+  ArchetypeDefs.half_x[0] = 0.70
+  ArchetypeDefs.half_y[0] = 0.70
+  ArchetypeDefs.half_z[0] = 0.90
+  ArchetypeDefs.move_speed[0] = 9.5
+  ArchetypeDefs.surface_id[0] = u32(2)
+
+  // Archetype 1: Static Pillar
+  ArchetypeDefs.kind[1] = ArchetypeKind.Pillar
+  ArchetypeDefs.radius[1] = 1.45
+  ArchetypeDefs.half_x[1] = 1.10
+  ArchetypeDefs.half_y[1] = 1.80
+  ArchetypeDefs.half_z[1] = 1.10
+  ArchetypeDefs.move_speed[1] = 0.0
+  ArchetypeDefs.surface_id[1] = u32(3)
+
+  // Archetype 2: Orbital Beacon
+  ArchetypeDefs.kind[2] = ArchetypeKind.Beacon
+  ArchetypeDefs.radius[2] = 0.55
+  ArchetypeDefs.half_x[2] = 0.45
+  ArchetypeDefs.half_y[2] = 0.70
+  ArchetypeDefs.half_z[2] = 0.45
+  ArchetypeDefs.move_speed[2] = 1.2
+  ArchetypeDefs.surface_id[2] = u32(4)
+
+  ArchetypeDefs.len = u32(3)
+}
