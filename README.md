@@ -44,6 +44,7 @@ Then copy-paste any prompt below into your coding agent to get a playable WebGPU
 ```text
 core/                 Minimal, domain-neutral primitives (depends only on core)
 ├── slab.hull         Canonical SoA tables: Clock, Input, Camera, Transforms, Colliders, Contacts, events
+├── surface.hull      Domain-neutral physics + PBR surface material LUT (`SurfaceMaterials[256]`, open `flags` bitmask)
 ├── physics.hull      3D OBB raycasts, sphere overlaps, 3D solid collisions, clearance, opt-in circle bounds
 ├── render/           5-mode CameraRig, 3-pass GPU frustum culler, MSAA targets, debug lines, pass timer, projection
 ├── host/             SlabRuntime (snapshot/fork/safeStep/diff), fixed-step loop, input devices, audio, capture, inspect CLI
@@ -90,13 +91,22 @@ import { createSkyPass } from "@hull-lang/engine/parts/atmosphere/sky";
 import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
 ```
 
-Declare the package path and your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation:
+Declare the package path, optional per-workspace table `capacities`, and your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation and resizes engine tables at compile time without forking `@hull-lang/engine`:
 
 ```hull
 config {
   strict: true
   packages {
     "@hull-lang/engine": "./node_modules/@hull-lang/engine"
+  }
+  capacities {
+    Transforms: 4096
+    Colliders: 4096
+    Contacts: 1024
+    SurfaceMaterials: 512
+    CullItems: 4096
+    CullVisible: 4096
+    VfxParticles: 8192
   }
   layers {
     layer my_game { dir: "src", allow: ["self", "@hull-lang/engine"] }

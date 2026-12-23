@@ -609,9 +609,10 @@ pub action step_tick() {
   sync_colliders()
   let _solid_contacts = resolve_solid_collisions()
   let _bound_contacts = emit_circle_bounds_contacts(0.0, 0.0, ArenaState.arena_radius[0])
+  let c_cap = i32(Contacts.cap)
   let mut c_count = i32(Contacts.len)
-  if c_count > 512 {
-    c_count = 512
+  if c_count > c_cap {
+    c_count = c_cap
   }
   for c in 0..c_count {
     let a = Contacts.a_idx[c]

@@ -153,9 +153,10 @@ fn core_rand_f32() -> f32 {
 }
 
 fn core_snapshot_transforms() {
+  let cap = i32(Transforms.cap)
   let mut n = i32(Transforms.len)
-  if n > 2048 {
-    n = 2048
+  if n > cap {
+    n = cap
   }
   for i in 0..n {
     Transforms.prev_pos_x[i] = Transforms.pos_x[i]
@@ -183,7 +184,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   Clock.rng_state[0] = hash_u32(wrapping_add(seed, u32(2654435761)))
 
   Input.len = u32(0)
-  for i in 0..32 {
+  let input_cap = i32(Input.cap)
+  for i in 0..input_cap {
     Input.axis_x[i] = 0.0
     Input.axis_y[i] = 0.0
     Input.look_x[i] = 0.0
@@ -217,7 +219,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   Camera.shake[0] = 0.0
   Camera.shake_decay[0] = 6.0
 
-  for i in 0..2048 {
+  let tf_cap = i32(Transforms.cap)
+  for i in 0..tf_cap {
     Transforms.pos_x[i] = 0.0
     Transforms.pos_y[i] = 0.0
     Transforms.pos_z[i] = 0.0
@@ -235,7 +238,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   }
   Transforms.len = u32(0)
 
-  for i in 0..2048 {
+  let col_cap = i32(Colliders.cap)
+  for i in 0..col_cap {
     Colliders.pos_x[i] = 0.0
     Colliders.pos_y[i] = 0.0
     Colliders.pos_z[i] = 0.0
@@ -251,7 +255,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   }
   Colliders.len = u32(0)
 
-  for i in 0..512 {
+  let ct_cap = i32(Contacts.cap)
+  for i in 0..ct_cap {
     Contacts.a_idx[i] = -1
     Contacts.b_idx[i] = -1
     Contacts.px[i] = 0.0
@@ -265,7 +270,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   }
   Contacts.len = u32(0)
 
-  for i in 0..64 {
+  let sfx_cap = i32(SoundEvents.cap)
+  for i in 0..sfx_cap {
     SoundEvents.sfx_id[i] = u32(0)
     SoundEvents.x[i] = 0.0
     SoundEvents.y[i] = 0.0
@@ -275,7 +281,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   }
   SoundEvents.len = u32(0)
 
-  for i in 0..1024 {
+  let vfx_cap = i32(VfxSpawns.cap)
+  for i in 0..vfx_cap {
     VfxSpawns.vfx_id[i] = u32(0)
     VfxSpawns.x[i] = 0.0
     VfxSpawns.y[i] = 0.0
@@ -288,7 +295,8 @@ fn core_reset_slab(seed: u32, dt: f32) {
   }
   VfxSpawns.len = u32(0)
 
-  for i in 0..512 {
+  let dbg_cap = i32(DebugDraws.cap)
+  for i in 0..dbg_cap {
     DebugDraws.kind[i] = u32(0)
     DebugDraws.ax[i] = 0.0
     DebugDraws.ay[i] = 0.0

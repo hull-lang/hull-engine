@@ -16,7 +16,7 @@ fn push_contact(
   kind: u32
 ) -> bool {
   let n = i32(Contacts.len)
-  if n >= 512 {
+  if n >= i32(Contacts.cap) {
     return false
   }
   Contacts.a_idx[n] = a_idx
@@ -35,7 +35,7 @@ fn push_contact(
 
 fn push_sound(sfx_id: u32, x: f32, y: f32, z: f32, gain: f32, pitch: f32) {
   let n = i32(SoundEvents.len)
-  if n >= 64 {
+  if n >= i32(SoundEvents.cap) {
     return
   }
   SoundEvents.sfx_id[n] = sfx_id
@@ -59,7 +59,7 @@ fn push_vfx(
   color_u32: u32
 ) {
   let n = i32(VfxSpawns.len)
-  if n >= 1024 {
+  if n >= i32(VfxSpawns.cap) {
     return
   }
   VfxSpawns.vfx_id[n] = vfx_id
@@ -85,7 +85,7 @@ fn push_debug_draw(
   color_u32: u32
 ) {
   let n = i32(DebugDraws.len)
-  if n >= 512 {
+  if n >= i32(DebugDraws.cap) {
     return
   }
   DebugDraws.kind[n] = kind
@@ -144,9 +144,10 @@ fn raycast_collider_hit(
     return -1
   }
 
+  let col_cap = i32(Colliders.cap)
   let mut count = i32(Colliders.len)
-  if count > 2048 {
-    count = 2048
+  if count > col_cap {
+    count = col_cap
   }
   for i in 0..count {
     if i == ignore_collider {
@@ -348,9 +349,10 @@ fn overlap_sphere(
   let mut hits: i32 = 0
   let mut best_d2: f32 = 1000000000.0
   let mut best_idx: i32 = -1
+  let col_cap = i32(Colliders.cap)
   let mut count = i32(Colliders.len)
-  if count > 2048 {
-    count = 2048
+  if count > col_cap {
+    count = col_cap
   }
 
   for i in 0..count {
@@ -366,7 +368,7 @@ fn overlap_sphere(
     let rr = r + Colliders.radius[i]
     let d2 = dx * dx + dy * dy + dz * dz
     if d2 <= rr * rr {
-      if hits < 2048 {
+      if hits < col_cap {
         hits += 1
       }
       if d2 < best_d2 {
@@ -376,7 +378,7 @@ fn overlap_sphere(
     }
   }
 
-  if best_idx >= 0 and best_idx < 2048 {
+  if best_idx >= 0 and best_idx < col_cap {
     RayHit.hit[0] = u32(1)
     RayHit.t[0] = sqrt(best_d2)
     RayHit.px[0] = Colliders.pos_x[best_idx]
@@ -399,7 +401,7 @@ fn overlap_sphere(
     RayHit.collider_idx[0] = -1
     RayHit.owner_idx[0] = -1
   }
-  return clamp(hits, 0, 2048)
+  return clamp(hits, 0, col_cap)
 }
 
 // Minimum horizontal clearance from (x, y, z) with radius `r` to nearest
@@ -408,9 +410,10 @@ fn overlap_sphere(
 // if no obstacles overlap vertically.
 fn clearance_at(x: f32, y: f32, z: f32, r: f32) -> f32 {
   let mut min_clear: f32 = 1000000.0
+  let col_cap = i32(Colliders.cap)
   let mut count = i32(Colliders.len)
-  if count > 2048 {
-    count = 2048
+  if count > col_cap {
+    count = col_cap
   }
   for i in 0..count {
     if (Colliders.prop_flags[i] & u32(1)) == u32(0) {
@@ -491,9 +494,10 @@ fn clearance_to_circle(
 // Returns total boundary contacts detected (may exceed 512 on saturation).
 fn emit_circle_bounds_contacts(cx: f32, cz: f32, arena_radius: f32) -> i32 {
   let mut emitted: i32 = 0
+  let col_cap = i32(Colliders.cap)
   let mut count = i32(Colliders.len)
-  if count > 2048 {
-    count = 2048
+  if count > col_cap {
+    count = col_cap
   }
   for i in 0..count {
     if (Colliders.layer[i] & u32(1)) == u32(0) {
@@ -525,26 +529,27 @@ fn emit_circle_bounds_contacts(cx: f32, cz: f32, arena_radius: f32) -> i32 {
         pen,
         u32(3)
       )
-      if emitted < 2048 {
+      if emitted < col_cap {
         emitted += 1
       }
     }
   }
-  return clamp(emitted, 0, 2048)
+  return clamp(emitted, 0, col_cap)
 }
 
 // 3D solid collision phase: tests dynamic SOLID colliders (layer 1) against
 // static SOLID obstacles (layer 2; rotated OBB boxes and spheres) and other
 // dynamic SOLID bodies (layer 1; vertical-gated 3D spheres/capsules).
 // Enforces symmetric Colliders.layer / Colliders.mask filtering for all pairs.
-// Emits deterministic contact records into `Contacts[512, ring]`.
+// Emits deterministic contact records into `Contacts[Contacts.cap, ring]`.
 // kind: 1=dynamic-dynamic, 2=dynamic-static
-// Returns total contacts detected across all pairs (callers can detect > 512 saturation).
+// Returns total contacts detected across all pairs (callers can detect > Contacts.cap saturation).
 fn resolve_solid_collisions() -> i32 {
   let mut total_contacts: i32 = 0
+  let col_cap = i32(Colliders.cap)
   let mut count = i32(Colliders.len)
-  if count > 2048 {
-    count = 2048
+  if count > col_cap {
+    count = col_cap
   }
   for i in 0..count {
     let layer_i = Colliders.layer[i]

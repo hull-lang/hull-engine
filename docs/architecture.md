@@ -72,3 +72,6 @@ Every GPU factory (`createCoreRenderTargets`, `createGpuFrustumCuller`, `createD
 
 ### 4. Zero per-frame hot-path allocations
 Camera math (`computeCameraViewProj`, `mat4InvertInto`, `screenToWorldRayInto`), frustum extraction, uniform uploads, `SlabRuntime.snapshotInto`, `SnapshotRing`, `NetTimingController.updateClock`, and `FixedStepAccumulator` all write into caller-supplied or preallocated typed arrays to keep 120 Hz pacing free of GC stalls.
+
+### 5. Compile-time table capacity sizing (`.config.hull` `capacities`)
+Every core and part `.hull` loop, bounds check, GPU compute shader, and TypeScript host (`core/slab.hull`, `core/surface.hull`, `core/physics.hull`, `core/render/cull.{hull,ts}`, `core/render/debug.{hull,ts}`, `parts/particles/pool.{hull,ts}`) reads `.cap` / `GPU_TABLES.*.capacity` rather than hardcoded capacity literals. Consuming games can scale engine tables up or shrink them down (e.g. for tighter rollback snapshots and lower RAM) in `.config.hull` via `capacities { Transforms: 128, SurfaceMaterials: 512, ... }` with Hull `0.7.0+` (keeping `ring` tables like `Contacts`, `SoundEvents`, `VfxSpawns`, and `DebugDraws` power-of-2).
