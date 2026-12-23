@@ -1,5 +1,44 @@
-// Strict zero-dependency GLB 2.0 binary mesh parser honoring interleaved byteStride,
-// accessor bounds/component validation, and optional 16-bit index ceiling checks.
+// Strict zero-dependency GLB 2.0 binary mesh & scene parser honoring interleaved byteStride,
+// accessor bounds/component validation, KHR_mesh_quantization, and optional 16-bit index limits.
+
+import { COMP_F32, readFloatAccessor, readIndicesAccessor } from "./glb_accessors.ts";
+import {
+  isRecord,
+  packRgba8Safe,
+  parseGlbContainer,
+  readOptionalNonNegInt,
+  readRequiredNonNegInt,
+  triPlanarUv,
+  type GlbContainer,
+} from "./glb_container.ts";
+
+export {
+  parseGlbScene,
+  type GlbColliderHull,
+  type GlbSceneNode,
+  type GlbSceneNodeMarker,
+  type GlbSubmesh,
+  type ParsedGlbScene,
+  type ParseGlbSceneOptions,
+} from "./glb_scene.ts";
+export type {
+  GlbAddressMode,
+  GlbAlphaMode,
+  GlbFilterMode,
+  GlbImageSlice,
+  GlbMaterial,
+  GlbTextureRef,
+  GlbTextureSampler,
+  GlbTextureTransform,
+} from "./glb_materials.ts";
+export type {
+  GlbAnimationChannel,
+  GlbAnimationClip,
+  GlbAnimationInterpolation,
+  GlbAnimationPath,
+  GlbAnimationSampler,
+  GlbSkin,
+} from "./glb_rig.ts";
 
 export interface ParseGlbOptions {
   readonly name?: string;
@@ -20,229 +59,27 @@ export interface ParsedGlbMesh {
   readonly indexCount: number;
 }
 
-interface GltfBufferView {
-  readonly byteOffset: number;
-  readonly byteLength: number;
-  readonly byteStride: number | undefined;
-}
-
-interface GltfAccessor {
-  readonly bufferView: number;
-  readonly byteOffset: number;
-  readonly componentType: number;
-  readonly count: number;
-  readonly type: string;
-}
-
-const GLB_MAGIC = 0x46546c67;
-const CHUNK_JSON = 0x4e4f534a;
-const CHUNK_BIN = 0x004e4942;
-
-const COMP_U8 = 5121;
-const COMP_U16 = 5123;
-const COMP_U32 = 5125;
-const COMP_F32 = 5126;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function readOptionalNonNegInt(obj: Record<string, unknown>, key: string, ctx: string): number | undefined {
-  const val = obj[key];
-  if (val === undefined) return undefined;
-  if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
-    throw new Error(`Invalid GLB ${ctx}.${key}: expected non-negative integer`);
-  }
-  return val;
-}
-
-function readRequiredNonNegInt(obj: Record<string, unknown>, key: string, ctx: string): number {
-  const val = readOptionalNonNegInt(obj, key, ctx);
-  if (val === undefined) throw new Error(`Missing GLB ${ctx}.${key}`);
-  return val;
-}
-
-function packRgba8Safe(r: number, g: number, b: number, a: number): number {
-  const alpha = (a & 127) === 127 ? (a & 255) - 1 : a & 255;
-  return ((alpha << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
-}
-
-function triPlanarUv(x: number, y: number, z: number, nx: number, ny: number, nz: number): readonly [number, number] {
-  const ax = Math.abs(nx);
-  const ay = Math.abs(ny);
-  const az = Math.abs(nz);
-  if (ay >= ax && ay >= az) return [x * 0.25, z * 0.25];
-  if (ax >= az) return [z * 0.25, y * 0.25];
-  return [x * 0.25, y * 0.25];
-}
-
-function parseBufferView(raw: unknown, idx: number, binLen: number): GltfBufferView {
-  if (!isRecord(raw)) throw new Error(`Invalid GLB bufferViews[${idx}]`);
-  const byteOffset = readOptionalNonNegInt(raw, "byteOffset", `bufferViews[${idx}]`) ?? 0;
-  const byteLength = readRequiredNonNegInt(raw, "byteLength", `bufferViews[${idx}]`);
-  const byteStride = readOptionalNonNegInt(raw, "byteStride", `bufferViews[${idx}]`);
-  if (byteStride !== undefined && byteStride === 0) {
-    throw new Error(`Invalid GLB bufferViews[${idx}].byteStride=0`);
-  }
-  if (byteOffset + byteLength > binLen) {
+function assertLegacyFloat32(c: GlbContainer, accIdx: number, attrName: string): void {
+  const acc = c.accessors[accIdx];
+  if (acc && acc.componentType !== COMP_F32) {
     throw new Error(
-      `GLB bufferViews[${idx}] [${byteOffset}, +${byteLength}) exceeds BIN chunk (${binLen}B)`,
+      `GLB ${attrName} must use FLOAT (5126) in parseGlb() (got componentType=${acc.componentType}); use parseGlbScene() for KHR_mesh_quantization`,
     );
   }
-  return { byteOffset, byteLength, byteStride };
 }
 
-function parseAccessor(raw: unknown, idx: number, bvCount: number): GltfAccessor {
-  if (!isRecord(raw)) throw new Error(`Invalid GLB accessors[${idx}]`);
-  const bufferView = readRequiredNonNegInt(raw, "bufferView", `accessors[${idx}]`);
-  if (bufferView >= bvCount) {
-    throw new Error(`GLB accessors[${idx}].bufferView=${bufferView} out of range (${bvCount})`);
-  }
-  const typeVal = raw["type"];
-  if (typeof typeVal !== "string") throw new Error(`Missing GLB accessors[${idx}].type`);
-  return {
-    bufferView,
-    byteOffset: readOptionalNonNegInt(raw, "byteOffset", `accessors[${idx}]`) ?? 0,
-    componentType: readRequiredNonNegInt(raw, "componentType", `accessors[${idx}]`),
-    count: readRequiredNonNegInt(raw, "count", `accessors[${idx}]`),
-    type: typeVal,
-  };
-}
-
-function readFloatVecAttribute(
-  binView: DataView,
-  accessors: readonly GltfAccessor[],
-  bufferViews: readonly GltfBufferView[],
-  accIdx: number,
-  expectedType: "VEC2" | "VEC3",
-  comps: 2 | 3,
-  attrName: string,
-): Float32Array {
-  const acc = accessors[accIdx];
-  if (!acc) throw new Error(`GLB ${attrName} accessor index ${accIdx} out of bounds`);
-  if (acc.componentType !== COMP_F32) {
-    throw new Error(`GLB ${attrName} must use FLOAT (5126), got componentType=${acc.componentType}`);
-  }
-  if (acc.type !== expectedType) {
-    throw new Error(`GLB ${attrName} must have type "${expectedType}", got "${acc.type}"`);
-  }
-  const bv = bufferViews[acc.bufferView];
-  if (!bv) throw new Error(`GLB ${attrName} bufferView ${acc.bufferView} missing`);
-  const elemBytes = comps * 4;
-  const stride = bv.byteStride ?? elemBytes;
-  if (stride < elemBytes) {
-    throw new Error(`GLB ${attrName} byteStride=${stride} < element size ${elemBytes}`);
-  }
-  const baseOff = bv.byteOffset + acc.byteOffset;
-  if (acc.count > 0) {
-    const endRel = acc.byteOffset + (acc.count - 1) * stride + elemBytes;
-    if (endRel > bv.byteLength || bv.byteOffset + endRel > binView.byteLength) {
-      throw new Error(`GLB ${attrName} accessor overflows bufferView/BIN bounds`);
-    }
-  }
-
-  const out = new Float32Array(acc.count * comps);
-  for (let i = 0; i < acc.count; i++) {
-    const off = baseOff + i * stride;
-    for (let c = 0; c < comps; c++) {
-      const v = binView.getFloat32(off + c * 4, true);
-      if (!Number.isFinite(v)) {
-        throw new Error(`GLB ${attrName}[${i}][${c}] is not finite`);
-      }
-      out[i * comps + c] = v;
-    }
-  }
-  return out;
-}
-
-function readIndicesAccessor(
-  binView: DataView,
-  accessors: readonly GltfAccessor[],
-  bufferViews: readonly GltfBufferView[],
-  accIdx: number,
-): Uint32Array {
-  const acc = accessors[accIdx];
-  if (!acc) throw new Error(`GLB indices accessor index ${accIdx} out of bounds`);
-  if (acc.type !== "SCALAR") {
-    throw new Error(`GLB indices accessor must have type "SCALAR", got "${acc.type}"`);
-  }
-  const bv = bufferViews[acc.bufferView];
-  if (!bv) throw new Error(`GLB indices bufferView ${acc.bufferView} missing`);
-  let elemBytes = 0;
-  if (acc.componentType === COMP_U8) elemBytes = 1;
-  else if (acc.componentType === COMP_U16) elemBytes = 2;
-  else if (acc.componentType === COMP_U32) elemBytes = 4;
-  else throw new Error(`Unsupported GLB index componentType=${acc.componentType}`);
-
-  const stride = bv.byteStride ?? elemBytes;
-  if (stride < elemBytes) {
-    throw new Error(`GLB indices byteStride=${stride} < element size ${elemBytes}`);
-  }
-  const baseOff = bv.byteOffset + acc.byteOffset;
-  if (acc.count > 0) {
-    const endRel = acc.byteOffset + (acc.count - 1) * stride + elemBytes;
-    if (endRel > bv.byteLength || bv.byteOffset + endRel > binView.byteLength) {
-      throw new Error("GLB indices accessor overflows bufferView/BIN bounds");
-    }
-  }
-
-  const out = new Uint32Array(acc.count);
-  for (let i = 0; i < acc.count; i++) {
-    const off = baseOff + i * stride;
-    if (acc.componentType === COMP_U8) out[i] = binView.getUint8(off);
-    else if (acc.componentType === COMP_U16) out[i] = binView.getUint16(off, true);
-    else out[i] = binView.getUint32(off, true);
-  }
-  return out;
-}
-
-/** Parses a GLB 2.0 binary buffer into vertex-pulling vec4 arrays + u32 indices. */
+/** Parses a single GLB 2.0 FLOAT mesh primitive into vertex-pulling vec4 arrays + u32 indices. */
 export function parseGlb(
   input: Uint8Array | ArrayBuffer,
   opts: ParseGlbOptions = {},
 ): ParsedGlbMesh {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  if (bytes.byteLength < 28) throw new Error("GLB buffer truncated (< 28 bytes)");
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(0, true) !== GLB_MAGIC) throw new Error("Invalid GLB magic header");
-  const version = view.getUint32(4, true);
-  if (version !== 2) throw new Error(`Unsupported GLB version ${version} (expected 2)`);
-  const declaredLen = view.getUint32(8, true);
-  if (declaredLen > bytes.byteLength || declaredLen < 28) {
-    throw new Error(`Invalid GLB declared length ${declaredLen} vs buffer ${bytes.byteLength}`);
-  }
-
-  const jsonLen = view.getUint32(12, true);
-  const jsonType = view.getUint32(16, true);
-  if (jsonType !== CHUNK_JSON) throw new Error("GLB chunk 0 is not JSON");
-  const jsonEnd = 20 + jsonLen;
-  if (jsonEnd > declaredLen) throw new Error("GLB JSON chunk overflows buffer");
-
-  const jsonText = new TextDecoder().decode(bytes.subarray(20, jsonEnd));
-  const gltfRaw: unknown = JSON.parse(jsonText);
-  if (!isRecord(gltfRaw)) throw new Error("GLB JSON root must be an object");
-
-  let binBytes: Uint8Array = new Uint8Array(0);
-  if (jsonEnd + 8 <= declaredLen) {
-    const binLen = view.getUint32(jsonEnd, true);
-    const binType = view.getUint32(jsonEnd + 4, true);
-    if (binType !== CHUNK_BIN) throw new Error("GLB chunk 1 is not BIN");
-    const binStart = jsonEnd + 8;
-    if (binStart + binLen > declaredLen) throw new Error("GLB BIN chunk overflows buffer");
-    binBytes = bytes.subarray(binStart, binStart + binLen);
-  }
-  const binView = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
-
-  const bvRaw = gltfRaw["bufferViews"];
-  const accRaw = gltfRaw["accessors"];
-  const meshesRaw = gltfRaw["meshes"];
+  const c = parseGlbContainer(input);
+  const bvRaw = c.gltf["bufferViews"];
+  const accRaw = c.gltf["accessors"];
+  const meshesRaw = c.gltf["meshes"];
   if (!Array.isArray(bvRaw) || !Array.isArray(accRaw) || !Array.isArray(meshesRaw)) {
     throw new Error("GLB JSON missing bufferViews, accessors, or meshes");
   }
-
-  const bufferViews = bvRaw.map((bv, i) => parseBufferView(bv, i, binBytes.byteLength));
-  const accessors = accRaw.map((acc, i) => parseAccessor(acc, i, bufferViews.length));
 
   const meshIdx = opts.meshIndex ?? 0;
   const primIdx = opts.primitiveIndex ?? 0;
@@ -259,19 +96,17 @@ export function parseGlb(
   const normIdx = readOptionalNonNegInt(attrs, "NORMAL", "primitive.attributes");
   const uvIdx = readOptionalNonNegInt(attrs, "TEXCOORD_0", "primitive.attributes");
 
-  const pos3 = readFloatVecAttribute(binView, accessors, bufferViews, posIdx, "VEC3", 3, "POSITION");
+  assertLegacyFloat32(c, posIdx, "POSITION");
+  if (normIdx !== undefined) assertLegacyFloat32(c, normIdx, "NORMAL");
+  if (uvIdx !== undefined) assertLegacyFloat32(c, uvIdx, "TEXCOORD_0");
+
+  const pos3 = readFloatAccessor(c, posIdx, ["VEC3"], "POSITION").data;
   const vertexCount = pos3.length / 3;
-  const norm3 =
-    normIdx !== undefined
-      ? readFloatVecAttribute(binView, accessors, bufferViews, normIdx, "VEC3", 3, "NORMAL")
-      : null;
+  const norm3 = normIdx !== undefined ? readFloatAccessor(c, normIdx, ["VEC3"], "NORMAL").data : null;
   if (norm3 && norm3.length / 3 !== vertexCount) {
     throw new Error(`GLB NORMAL count (${norm3.length / 3}) != POSITION count (${vertexCount})`);
   }
-  const uv2 =
-    uvIdx !== undefined
-      ? readFloatVecAttribute(binView, accessors, bufferViews, uvIdx, "VEC2", 2, "TEXCOORD_0")
-      : null;
+  const uv2 = uvIdx !== undefined ? readFloatAccessor(c, uvIdx, ["VEC2"], "TEXCOORD_0").data : null;
   if (uv2 && uv2.length / 2 !== vertexCount) {
     throw new Error(`GLB TEXCOORD_0 count (${uv2.length / 2}) != POSITION count (${vertexCount})`);
   }
@@ -279,7 +114,7 @@ export function parseGlb(
   let indices: Uint32Array;
   const indicesIdx = readOptionalNonNegInt(primObj, "indices", "primitive");
   if (indicesIdx !== undefined) {
-    indices = readIndicesAccessor(binView, accessors, bufferViews, indicesIdx);
+    indices = readIndicesAccessor(c, indicesIdx);
   } else {
     indices = new Uint32Array(vertexCount);
     for (let i = 0; i < vertexCount; i++) indices[i] = i;
@@ -333,6 +168,8 @@ export function parseGlb(
     uvsColors[i * 4 + 3] = matId;
   }
 
-  const meshName = opts.name ?? (typeof meshObj["name"] === "string" && meshObj["name"].length > 0 ? meshObj["name"] : "glb_mesh");
+  const meshName =
+    opts.name ??
+    (typeof meshObj["name"] === "string" && meshObj["name"].length > 0 ? meshObj["name"] : "glb_mesh");
   return { name: meshName, positions, normals, uvsColors, indices, vertexCount, indexCount: indices.length };
 }

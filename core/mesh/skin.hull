@@ -1,0 +1,108 @@
+// Domain-neutral GPU vertex skinning primitives (`gpu hull BoneMats` + `@gpu_fn`).
+// Override bone capacity per workspace via `.config.hull` `capacities { BoneMats: N }`.
+// Joints are packed 4x u8 little-endian into a single `u32` (`j0 | j1<<8 | j2<<16 | j3<<24`).
+
+gpu hull BoneMats[256] {
+  c0: [256]Vec4
+  c1: [256]Vec4
+  c2: [256]Vec4
+  c3: [256]Vec4
+}
+
+@gpu_fn
+fn skin_pos(p: Vec3, joints_packed: u32, weights: Vec4, bones: BoneMats) -> Vec3 {
+  let wsum = weights.x + weights.y + weights.z + weights.w
+  if wsum <= 0.0001 {
+    return p
+  }
+  let max_bone = u32(bones.cap) - u32(1)
+  let j0 = min(joints_packed & u32(255), max_bone)
+  let j1 = min((joints_packed >> u32(8)) & u32(255), max_bone)
+  let j2 = min((joints_packed >> u32(16)) & u32(255), max_bone)
+  let j3 = min((joints_packed >> u32(24)) & u32(255), max_bone)
+  let inv_w = 1.0 / wsum
+  let w0 = weights.x * inv_w
+  let w1 = weights.y * inv_w
+  let w2 = weights.z * inv_w
+  let w3 = weights.w * inv_w
+  let m0 = bones.c0[j0].xyz * w0 + bones.c0[j1].xyz * w1 + bones.c0[j2].xyz * w2 + bones.c0[j3].xyz * w3
+  let m1 = bones.c1[j0].xyz * w0 + bones.c1[j1].xyz * w1 + bones.c1[j2].xyz * w2 + bones.c1[j3].xyz * w3
+  let m2 = bones.c2[j0].xyz * w0 + bones.c2[j1].xyz * w1 + bones.c2[j2].xyz * w2 + bones.c2[j3].xyz * w3
+  let m3 = bones.c3[j0].xyz * w0 + bones.c3[j1].xyz * w1 + bones.c3[j2].xyz * w2 + bones.c3[j3].xyz * w3
+  return m0 * p.x + m1 * p.y + m2 * p.z + m3
+}
+
+// Skins contravariant direction vectors (e.g. tangents) via the blended linear 3x3 matrix.
+@gpu_fn
+fn skin_dir(n: Vec3, joints_packed: u32, weights: Vec4, bones: BoneMats) -> Vec3 {
+  let wsum = weights.x + weights.y + weights.z + weights.w
+  if wsum <= 0.0001 {
+    return n
+  }
+  let max_bone = u32(bones.cap) - u32(1)
+  let j0 = min(joints_packed & u32(255), max_bone)
+  let j1 = min((joints_packed >> u32(8)) & u32(255), max_bone)
+  let j2 = min((joints_packed >> u32(16)) & u32(255), max_bone)
+  let j3 = min((joints_packed >> u32(24)) & u32(255), max_bone)
+  let inv_w = 1.0 / wsum
+  let w0 = weights.x * inv_w
+  let w1 = weights.y * inv_w
+  let w2 = weights.z * inv_w
+  let w3 = weights.w * inv_w
+  let m0 = bones.c0[j0].xyz * w0 + bones.c0[j1].xyz * w1 + bones.c0[j2].xyz * w2 + bones.c0[j3].xyz * w3
+  let m1 = bones.c1[j0].xyz * w0 + bones.c1[j1].xyz * w1 + bones.c1[j2].xyz * w2 + bones.c1[j3].xyz * w3
+  let m2 = bones.c2[j0].xyz * w0 + bones.c2[j1].xyz * w1 + bones.c2[j2].xyz * w2 + bones.c2[j3].xyz * w3
+  let d = m0 * n.x + m1 * n.y + m2 * n.z
+  let amax = max(abs(d.x), max(abs(d.y), abs(d.z)))
+  if amax == 0.0 {
+    return n
+  }
+  let ds = d * (1.0 / amax)
+  return ds * (1.0 / sqrt(dot(ds, ds)))
+}
+
+// Skins covariant surface normals via the scale-invariant signed cofactor of the blended 3x3 matrix,
+// preserving exact normal orientation under non-uniform squash/stretch and reflection.
+@gpu_fn
+fn skin_normal(n: Vec3, joints_packed: u32, weights: Vec4, bones: BoneMats) -> Vec3 {
+  let wsum = weights.x + weights.y + weights.z + weights.w
+  if wsum <= 0.0001 {
+    return n
+  }
+  let max_bone = u32(bones.cap) - u32(1)
+  let j0 = min(joints_packed & u32(255), max_bone)
+  let j1 = min((joints_packed >> u32(8)) & u32(255), max_bone)
+  let j2 = min((joints_packed >> u32(16)) & u32(255), max_bone)
+  let j3 = min((joints_packed >> u32(24)) & u32(255), max_bone)
+  let inv_w = 1.0 / wsum
+  let w0 = weights.x * inv_w
+  let w1 = weights.y * inv_w
+  let w2 = weights.z * inv_w
+  let w3 = weights.w * inv_w
+  let m0 = bones.c0[j0].xyz * w0 + bones.c0[j1].xyz * w1 + bones.c0[j2].xyz * w2 + bones.c0[j3].xyz * w3
+  let m1 = bones.c1[j0].xyz * w0 + bones.c1[j1].xyz * w1 + bones.c1[j2].xyz * w2 + bones.c1[j3].xyz * w3
+  let m2 = bones.c2[j0].xyz * w0 + bones.c2[j1].xyz * w1 + bones.c2[j2].xyz * w2 + bones.c2[j3].xyz * w3
+  let s0 = max(abs(m0.x), max(abs(m0.y), abs(m0.z)))
+  let s1 = max(abs(m1.x), max(abs(m1.y), abs(m1.z)))
+  let s2 = max(abs(m2.x), max(abs(m2.y), abs(m2.z)))
+  let smax = max(s0, max(s1, s2))
+  if smax == 0.0 {
+    return n
+  }
+  let inv_s = 1.0 / smax
+  let a0 = m0 * inv_s
+  let a1 = m1 * inv_s
+  let a2 = m2 * inv_s
+  let cof0 = cross(a1, a2)
+  let cof1 = cross(a2, a0)
+  let cof2 = cross(a0, a1)
+  let det = dot(a0, cof0)
+  let sign_det = select(1.0, -1.0, det < 0.0)
+  let d = (cof0 * n.x + cof1 * n.y + cof2 * n.z) * sign_det
+  let amax = max(abs(d.x), max(abs(d.y), abs(d.z)))
+  if amax == 0.0 {
+    return skin_dir(n, joints_packed, weights, bones)
+  }
+  let ds = d * (1.0 / amax)
+  return ds * (1.0 / sqrt(dot(ds, ds)))
+}
