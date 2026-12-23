@@ -26,7 +26,7 @@ uniform hull VfxStepUniforms[1] {
 
 @compute(64)
 fn step_particles(i: u32, u: VfxStepUniforms, p: mut VfxParticles) {
-  if f32(i) >= u.counts.x {
+  if i >= u32(p.cap) or f32(i) >= u.counts.x {
     return
   }
 

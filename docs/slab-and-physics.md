@@ -26,10 +26,20 @@
 
 ### Core Slab Functions
 
+All table capacities above are compile-time defaults overridable per workspace via `.config.hull` `capacities { ... }` in Hull `0.7.0+` (keep `ring` tables power-of-2). Every loop and bounds check in `core/` uses `Table.cap`.
+
 - `core_reset_slab(seed: u32, dt: f32)` — Zeros all tables cleanly, seeds `Clock.rng_state[0]` via `hash_u32`, and initializes `Camera[0]` defaults. Call inside every game's reset action so `--reset-leak-check` passes with zero stale bytes.
 - `core_snapshot_transforms()` — Copies `pos_*`/`yaw`/`pitch`/`roll` into `prev_*` before integrating a tick so the renderer can interpolate using `FixedStepAccumulator.getAlpha()`.
 - `core_clear_frame_events()` — Resets `Contacts.len`, `SoundEvents.len`, `VfxSpawns.len`, and `DebugDraws.len` to `0` at the start of a tick.
 - `core_next_u32() -> u32` / `core_rand_f32() -> f32` — Deterministic per-slab PRNG backed by `Clock.rng_state[0]`.
+
+## `core/surface.hull` Material Table
+
+Opt-in domain-neutral surface material lookup table (`SurfaceMaterials[256]` by default; override via `.config.hull` `capacities { SurfaceMaterials: N }`):
+
+- **Columns:** `friction`, `restitution`, `drag`, `roughness`, `metallic: f32`, `flags`, `color_u32: u32`.
+- **Flags:** bit `0` (`u32(1)`) = `SOLID` (`@shared fn surface_is_solid(flags: u32) -> bool`); bits `1..31` are game-defined. Keep genre-specific material columns in game or `parts/` sidecar tables indexed by the same material ID.
+- **Helpers:** `core_init_surface_materials()` initializes neutral defaults (slot `0` = open medium/air, slot `1` = default solid when `SurfaceMaterials.cap > 1`); `core_set_surface_material(...) -> bool` bounds-checks `id < SurfaceMaterials.cap` and returns `false` on out-of-range IDs without wrapping.
 
 ## `core/physics.hull` Primitives
 
@@ -63,8 +73,8 @@ let clear = clearance_at(x, y, z, r)
 // Tests dynamic SOLID bodies (layer 1) against:
 //   - static SOLID obstacles (layer 2): 3D sphere vs rotated OBB (when half_x/y/z set) or 3D sphere vs sphere
 //   - dynamic SOLID bodies (layer 1): Y-gated 3D sphere/capsule collisions
-// Appends contacts into Contacts[512, ring] (kind=1 dyn-dyn, kind=2 dyn-static).
-// Returns total contacts detected (values > 512 signal ring saturation).
+// Appends contacts into Contacts[Contacts.cap, ring] (kind=1 dyn-dyn, kind=2 dyn-static).
+// Returns total contacts detected (values > Contacts.cap signal ring saturation).
 let detected = resolve_solid_collisions()
 ```
 

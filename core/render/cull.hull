@@ -113,7 +113,7 @@ fn cull_transforms(
   vis: mut CullVisible,
   indirect: mut CullIndirect
 ) {
-  let count = min(u32(u.params0.x), u32(2048))
+  let count = min(u32(u.params0.x), u32(t.cap))
   if i >= count {
     return
   }
@@ -134,7 +134,7 @@ fn cull_transforms(
   }
   let stride = max(u32(u.params0.z), u32(1))
   let slot = atomic_add(indirect.args[1], u32(1))
-  if slot < stride and slot < u32(2048) {
+  if slot < stride and slot < u32(vis.cap) {
     vis.indices[slot] = i
   }
 }
@@ -148,7 +148,7 @@ fn cull_items(
   vis: mut CullVisible,
   indirect: mut CullIndirect
 ) {
-  let count = min(u32(u.params0.x), u32(2048))
+  let count = min(u32(u.params0.x), u32(items.cap))
   if i >= count {
     return
   }
@@ -176,7 +176,7 @@ fn cull_items(
   let local_slot = atomic_add(indirect.args[batch * u32(5) + u32(1)], u32(1))
   if local_slot < stride {
     let out_idx = batch * stride + local_slot
-    if out_idx < u32(2048) {
+    if out_idx < u32(vis.cap) {
       vis.indices[out_idx] = m >> u32(5)
     }
   }

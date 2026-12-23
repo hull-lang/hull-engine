@@ -39,7 +39,7 @@
     "build:mlp": "node scripts/run-hull.mjs hull build parts/nn/mlp_infer.hull --target=wasm --format=esm --out=dist/mlp",
     "build:wasm": "bun run build:arena && bun run build:cove && bun run build:mlp",
     "types": "node scripts/run-hull.mjs bunx hull-vite types . --src-dir=core --out=.hull-types/core.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=parts --out=.hull-types/parts.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=tests/fixtures/arena --out=.hull-types/fixture-arena.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=tests/fixtures/cove --out=.hull-types/fixture-cove.d.ts",
-    "check:hull": "node scripts/run-hull.mjs hull check --budget tests/fixtures/arena/arena.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/cove/cove.hull && node scripts/run-hull.mjs hull check core/render/cull.hull && node scripts/run-hull.mjs hull check core/render/debug.hull && node scripts/run-hull.mjs hull check parts/atmosphere/sky.hull && node scripts/run-hull.mjs hull check parts/water/ocean.hull && node scripts/run-hull.mjs hull check parts/particles/pool.hull && node scripts/run-hull.mjs hull check parts/particles/render.hull && node scripts/run-hull.mjs hull check parts/nn/rl_slab.hull && node scripts/run-hull.mjs hull check parts/nn/mlp_infer.hull && node scripts/run-hull.mjs hull check tests/fixtures/arena/arena_render.hull",
+    "check:hull": "node scripts/run-hull.mjs hull check core/surface.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/arena/arena.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/cove/cove.hull && node scripts/run-hull.mjs hull check core/render/cull.hull && node scripts/run-hull.mjs hull check core/render/debug.hull && node scripts/run-hull.mjs hull check parts/atmosphere/sky.hull && node scripts/run-hull.mjs hull check parts/water/ocean.hull && node scripts/run-hull.mjs hull check parts/particles/pool.hull && node scripts/run-hull.mjs hull check parts/particles/render.hull && node scripts/run-hull.mjs hull check parts/nn/rl_slab.hull && node scripts/run-hull.mjs hull check parts/nn/mlp_infer.hull && node scripts/run-hull.mjs hull check tests/fixtures/arena/arena_render.hull",
     "typecheck": "bunx tsc -b --force",
     "inspect": "bun core/host/inspect.ts",
     "test:unit": "node scripts/run-hull.mjs bun test tests/",
@@ -48,10 +48,10 @@
     "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.6.0"
+    "@hull-lang/sdk": "^0.7.0"
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.6.0",
+    "@hull-lang/vite": "^0.7.0",
     "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",

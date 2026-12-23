@@ -31,6 +31,8 @@ export const CULL_VISIBLE_INDICES_OFFSET = GPU_TABLES.CullVisible.columns.indice
 export const CULL_VISIBLE_SLAB_BYTES = GPU_TABLES.CullVisible.byteLength;
 
 const CULL_ITEMS_TBL = HULL_LAYOUT.tables.CullItems;
+const CULL_ITEMS_CAPACITY = CULL_ITEMS_TBL.capacity;
+const CULL_TRANSFORMS_CAPACITY = HULL_LAYOUT.tables.Transforms.capacity;
 export const CULL_ITEMS_CX_OFFSET = CULL_ITEMS_TBL.columns.cx.offset - CULL_ITEMS_TBL.baseOffset;
 export const CULL_ITEMS_CY_OFFSET = CULL_ITEMS_TBL.columns.cy.offset - CULL_ITEMS_TBL.baseOffset;
 export const CULL_ITEMS_CZ_OFFSET = CULL_ITEMS_TBL.columns.cz.offset - CULL_ITEMS_TBL.baseOffset;
@@ -123,6 +125,10 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
   const testFar = opts.testFarPlane ?? true;
   const readbackBit = opts.allowReadback === true ? BUF_COPY_SRC : 0;
   const useTransforms = opts.transformsBuffer !== undefined;
+  const inputCapacity = useTransforms ? CULL_TRANSFORMS_CAPACITY : CULL_ITEMS_CAPACITY;
+  if (inputCapacity > CULL_MAX_ITEMS) {
+    throw new Error(`CullVisible capacity (${CULL_MAX_ITEMS}) must be >= ${useTransforms ? "Transforms" : "CullItems"} capacity (${inputCapacity})`);
+  }
 
   if (STRUCT_SIZES.CullIndirectSlab !== CULL_INDIRECT_SLAB_BYTES) {
     throw new Error(`CullIndirectSlab mismatch: ${STRUCT_SIZES.CullIndirectSlab} != ${CULL_INDIRECT_SLAB_BYTES}`);
@@ -247,7 +253,7 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
   const visHdr = new Uint32Array([CULL_MAX_ITEMS, 0]);
   device.queue.writeBuffer(visibleBuffer, 0, visHdr);
   if (itemsBuffer !== null && ownsItemsBuffer) {
-    device.queue.writeBuffer(itemsBuffer, 0, visHdr);
+    device.queue.writeBuffer(itemsBuffer, 0, new Uint32Array([CULL_ITEMS_CAPACITY, 0]));
   }
 
   const uniformScratch = new Float32Array(uniformBytes / 4);
@@ -284,7 +290,7 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
     radius: Float32Array, packed: Uint32Array, itemCount: number,
   ): void => {
     if (disposed || itemsBuffer === null) return;
-    const n = Math.max(0, Math.min(CULL_MAX_ITEMS, itemCount | 0));
+    const n = Math.max(0, Math.min(CULL_ITEMS_CAPACITY, itemCount | 0));
     if (n === 0) return;
     const bytes = n * 4;
     device.queue.writeBuffer(itemsBuffer, CULL_ITEMS_CX_OFFSET, cx.buffer, cx.byteOffset, bytes);
@@ -302,7 +308,7 @@ export function createGpuFrustumCuller(opts: GpuFrustumCullerOptions): GpuFrustu
       );
     }
     encodedEncoders.add(encoder);
-    const n = Math.max(0, Math.min(CULL_MAX_ITEMS, itemCount | 0));
+    const n = Math.max(0, Math.min(inputCapacity, itemCount | 0));
     // CullUniformsUniform std140 layout (96B): params0@0, params1@4, vp_c0..vp_c3@8..23.
     uniformScratch[0] = n; uniformScratch[1] = batchCount; uniformScratch[2] = batchStride; uniformScratch[3] = radiusScale;
     uniformScratch[4] = minRadius; uniformScratch[5] = testFar ? 1.0 : 0.0; uniformScratch[6] = 0; uniformScratch[7] = 0;

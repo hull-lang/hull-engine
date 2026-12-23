@@ -31,7 +31,7 @@ fn vs_particles(
   u: ParticleRenderUniforms,
   p: VfxParticles,
 ) -> ParticleVsOut {
-  let idx = ii & u32(4095)
+  let idx = ii & (u32(p.cap) - u32(1))
   let alive = p.kinematics[idx].w
   let age_sec = p.look[idx].z
   let opacity = p.life[idx].w

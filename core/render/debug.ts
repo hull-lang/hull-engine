@@ -7,11 +7,12 @@ import debugShader, {
   ENTRY_POINTS,
   STRUCT_SIZES,
 } from "./debug.hull?render";
+import { HULL_LAYOUT } from "./debug.hull?wasm";
 
 const BUF_UNIFORM = 0x0040;
 const BUF_STORAGE = 0x0080;
 const BUF_COPY_DST = 0x0008;
-const MAX_DEBUG_SEGMENTS = 512;
+const MAX_DEBUG_SEGMENTS = HULL_LAYOUT.tables.DebugDraws.capacity;
 
 export interface DebugLinePassOptions {
   readonly device: GPUDevice;

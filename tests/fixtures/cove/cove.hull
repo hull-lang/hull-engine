@@ -372,9 +372,10 @@ pub action step_tick() effects pure {
   sync_buoy_collider()
   CoveState.contacts_last[0] = resolve_solid_collisions()
 
+  let c_cap = i32(Contacts.cap)
   let mut c_count = i32(Contacts.len)
-  if c_count > 512 {
-    c_count = 512
+  if c_count > c_cap {
+    c_count = c_cap
   }
   for c in 0..c_count {
     if Contacts.a_idx[c] == 0 {

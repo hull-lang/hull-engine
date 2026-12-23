@@ -1,5 +1,5 @@
 // Domain-neutral debug line-list render shader compiled via `.hull?render`.
-// Reads DebugDraws[512, ring] storage buffer directly with zero hand-written WGSL.
+// Reads DebugDraws[DebugDraws.cap, ring] storage buffer directly with zero hand-written WGSL.
 
 use "../slab.hull"
 
@@ -19,7 +19,7 @@ uniform hull DebugUniforms[1] {
   u: DebugUniforms,
   d: DebugDraws,
 ) -> DebugVsOut {
-  let idx = ii & u32(511)
+  let idx = ii & (u32(d.cap) - u32(1))
   let is_b = (vi & 1u) != 0u
   let px = select(d.ax[idx], d.bx[idx], is_b)
   let py = select(d.ay[idx], d.by[idx], is_b)
