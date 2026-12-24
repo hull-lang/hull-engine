@@ -17,6 +17,7 @@ import { diffSlabs, type DiffSlabsOptions, type SlabCellDiff } from "./slab_diff
 import { inspectAllTables, inspectTable, type InspectedTable } from "./slab_inspect.ts";
 import {
   autotuneSlabProgram,
+  copyTuneConfig,
   type CpuTuneConfig,
   type HullCpuTuneSpace,
   type SlabAutotuneOptions,
@@ -97,27 +98,35 @@ export class SlabRuntime<TProg extends HullProgramBase = HullProgramBase> {
     return restoreSlab(this.program.memory, this.layout, snap, fromLayout);
   }
 
-  /** Clones exact linear memory into a brand-new, independent live Wasm instance. */
-  fork(): SlabRuntime<TProg> {
-    this.assertAlive();
-    const child = new SlabRuntime<TProg>(this.module);
-    const total = this.layout.totalBytes;
-    const src = new Uint8Array(this.program.memory.buffer, 0, total);
-    const dst = new Uint8Array(child.program.memory.buffer, 0, total);
-    dst.set(src, 0);
-    return child;
+  private cloneStateInto(child: SlabRuntime<TProg>): SlabRuntime<TProg> {
+    try {
+      const total = this.layout.totalBytes;
+      const src = new Uint8Array(this.program.memory.buffer, 0, total);
+      const dst = new Uint8Array(child.program.memory.buffer, 0, total);
+      dst.set(src, 0);
+      copyTuneConfig(this.module, this.program, child.program);
+      return child;
+    } catch (err) {
+      child.dispose();
+      throw err;
+    }
   }
 
-  /** Clones exact linear memory into a brand-new, independent live Wasm instance (browser-safe via streaming Wasm). */
+  /** Clones exact linear memory and active `@tune` configs into a brand-new, independent live Wasm instance. */
+  fork(): SlabRuntime<TProg> {
+    this.assertAlive();
+    return this.cloneStateInto(new SlabRuntime<TProg>(this.module));
+  }
+
+  /** Clones exact linear memory and active `@tune` configs into a brand-new, independent live Wasm instance (browser-safe via streaming Wasm). */
   async forkAsync(): Promise<SlabRuntime<TProg>> {
     this.assertAlive();
     const prog = await instantiateHullProgram(this.module);
-    const child = new SlabRuntime<TProg>(this.module, prog);
-    const total = this.layout.totalBytes;
-    const src = new Uint8Array(this.program.memory.buffer, 0, total);
-    const dst = new Uint8Array(child.program.memory.buffer, 0, total);
-    dst.set(src, 0);
-    return child;
+    if (this.program.disposed) {
+      prog.dispose();
+      throw new Error("SlabRuntime: program has been disposed");
+    }
+    return this.cloneStateInto(new SlabRuntime<TProg>(this.module, prog));
   }
 
   /** Reads Clock.tick[0] if present, else 0. */

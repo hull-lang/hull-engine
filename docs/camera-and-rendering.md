@@ -117,7 +117,7 @@ Domain-neutral 2D screen-space AABB projection for automated visual testing and 
 ## Asset Catalog, Studio Turntable & Cooker (`core/assets/`)
 
 - **`core/assets/catalog.ts` (`defineAsset`, `createAssetCatalog`, `adaptGlbScene`)** — Typed registry accepting procedural `MegaBufMeshInput` or `.glb` bytes (parsed automatically via `parseGlbScene` with multi-primitive merge, node transforms, `KHR_mesh_quantization`, `UCX_*` colliders, materials, animations, and PNG dimension detection), collider metadata, custom `.hull?render` pose hooks, and named pose specs.
-- **`core/assets/turntable.{hull,ts}` (`renderAssetSheet`, `packContactSheetRgba`, `encodeRgbaToPng`)** — Renders 4-view auto-framed static studio turntables (pure `.hull?render` PBR studio shader, zero `.wgsl`) or multi-pose animated sheets through an asset's own `.hull?render` shader, returning per-tile RGBA8 buffers, asset-only alpha coverage, and a pure-TS PNG contact sheet (`0/0/0` GPU leaks).
+- **`core/assets/turntable.{hull,ts}` (`renderAssetSheet`), `sheet.ts` (`packContactSheetRgba`), `png.ts` (`encodeRgbaPng`)** — Renders 4-view auto-framed static studio turntables (pure `.hull?render` PBR studio shader, zero `.wgsl`) or multi-pose animated sheets through an asset's own `.hull?render` shader, returning per-tile RGBA8 buffers, asset-only alpha coverage, and a pure-TS PNG contact sheet (`0/0/0` GPU leaks).
 - **`core/assets/cook.ts` (`cookAssets`, `emitAssetsJs`, `emitAssetsDts`)** — Enforces fail-closed budgets (triangles, vertices, bounds, grounding, finite non-zero normals, texture dimension caps), packs `MegaBuf`, and emits matching ESM JS + strict zero-`any` `assets.d.ts` (`AssetId`, `AnimId`, `MatId`).
 
 ## Data-Driven Levels & Lean Scene Primitives (`core/level/`, `core/scene/`)

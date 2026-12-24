@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early beta — very unstable.** `@hull-lang/engine` is under active development. Slab layouts, presets, and TypeScript APIs may change without notice.
 
-**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.9.0`, `@hull-lang/sdk@^0.9.0`, `@hull-lang/vite@^0.9.0`). It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
+**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.9.1`, `@hull-lang/sdk@^0.9.1`, `@hull-lang/vite@^0.9.1`). It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
 
 Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
 

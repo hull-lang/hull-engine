@@ -1,6 +1,6 @@
 {
   "name": "@hull-lang/engine",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "type": "module",
   "publishConfig": {
@@ -48,10 +48,18 @@
     "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.9.0"
+    "@hull-lang/sdk": "^0.9.1"
+  },
+  "peerDependencies": {
+    "@hull-lang/vite": "^0.9.1"
+  },
+  "peerDependenciesMeta": {
+    "@hull-lang/vite": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.9.0",
+    "@hull-lang/vite": "^0.9.1",
     "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",

@@ -140,9 +140,12 @@ describe("templates/game static hygiene & line budgets", () => {
       }
     }
     const deps = raw["dependencies"], devDeps = raw["devDependencies"];
+    const peers = rootPkg["peerDependencies"], peerMeta = rootPkg["peerDependenciesMeta"];
     expect(isRecord(deps) && deps["@hull-lang/engine"]).toBe(`^${String(rootPkg["version"])}`);
-    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.9.0");
-    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.9.0");
+    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.9.1");
+    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.9.1");
+    expect(isRecord(peers) && peers["@hull-lang/vite"]).toBe("^0.9.1");
+    expect(isRecord(peerMeta) && isRecord(peerMeta["@hull-lang/vite"]) && peerMeta["@hull-lang/vite"]["optional"]).toBe(true);
   });
 });
 
@@ -189,7 +192,7 @@ describe("templates/game live compiler, determinism, layer, controls & GPU verif
         rmSync(abs, { force: true });
       }
 
-      const cmds = [[HULL_VITE_BIN, "types", tmpDir], [HULL_VITE_BIN, "types", tmpDir, "--check"], [TSC_BIN, "-p", join(tmpDir, "tsconfig.json")], [VITE_BIN, "build"]];
+      const cmds = [[HULL_VITE_BIN, "types", tmpDir], [HULL_VITE_BIN, "types", tmpDir, "--check"], [TSC_BIN, "-p", join(tmpDir, "tsconfig.json"), "--noEmit", "--skipLibCheck", "false"], [VITE_BIN, "build"]];
       for (const cmd of cmds) expect(runCmd(cmd, tmpDir).exitCode).toBe(0);
       expect(existsSync(join(tmpDir, "dist/index.html"))).toBe(true);
     } finally { rmSync(tmpDir, { recursive: true, force: true }); }
