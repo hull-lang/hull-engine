@@ -108,7 +108,7 @@ import { createOceanPass } from "@hull-lang/engine/parts/water/ocean";
 import { createTunedGpuParticlePool } from "@hull-lang/engine/parts/particles/pool";
 ```
 
-When using **Hull 0.9.0** `@tune` kernels, call `await runtime.autotune((fn, prog) => ...)` on any `SlabRuntime` for slab-safe CPU Wasm tile/unroll tuning, or `await createTunedGpuParticlePool({ device })` to autotune `step_particles` over `(workgroup, items, vec)` against isolated scratch GPU buffers with zero leaks.
+When using **Hull 0.9.0+** `@tune` kernels, call `await runtime.autotune((fn, prog) => ...)` on any `SlabRuntime` for slab-safe CPU Wasm tile/unroll tuning, or `await createTunedGpuParticlePool({ device })` to autotune `step_particles` over `(workgroup, items, vec)` against isolated scratch GPU buffers with zero leaks.
 
 Declare the package path, optional per-workspace table `capacities`, and your game's allowed imports in `.config.hull` so `hull check` enforces layer isolation and resizes engine tables at compile time without forking `@hull-lang/engine`:
 
