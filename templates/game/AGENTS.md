@@ -22,7 +22,7 @@ Keep layers strictly acyclic (`content -> sim -> render`, with TypeScript `asset
 1. **`src/content/` (`data_only: true`)** — Pure definitions (`defs.hull`): `use`, `hull`, `enum`, and literal `populate_defs_*` actions only. Zero branching, loops, or host effects.
 2. **`src/sim/`** — Pure deterministic Wasm simulation:
    - Keep `src/sim/schema.hull` compact (`< 200` lines) with explicit `enum` state machines (zero boolean state soup) and `@budget(...)`.
-   - Keep `src/sim/step.hull` pure and deterministic over `core/slab.hull`, `core/physics.hull`, and `core/surface.hull`.
+   - Keep `src/sim/step.hull` pure and deterministic over `core/slab.hull`, `core/physics.hull`, and `core/surface.hull`. For hot CPU SIMD loops (`hull >= 0.9.1`), opt in with `@tune` (verified via `hull run --tune`, whose budget is set by `.config.hull` `tune { enabled, budget_ms }`; SDK `runtime.autotune(...)` takes its own `budgetMs`).
 3. **`src/assets/`** — Typed `AssetCatalog` + fail-closed `cookAssets` (`meshes.ts`):
    - Prefer `.glb` assets authored with headless 3D tools (`sculta`, `hullyeah`, `bonedry`, `caulker`) registered via `defineAsset({ source: { kind: "glb", bytes } })` (parsed automatically with `parseGlbScene`: quantization, multi-primitive PBR, `UCX_*` colliders, `partId`, animations) or loaded into levels with `extractLevelFromGlb`.
    - Inspect new assets on the studio turntable (`renderAssetSheet` + `encodeRgbaPng` from `@hull-lang/engine/core/assets/*`) before placing them into a level.
@@ -30,6 +30,7 @@ Keep layers strictly acyclic (`content -> sim -> render`, with TypeScript `asset
    - **Zero hand-written `.wgsl` files.** Consume compiler-emitted `ENTRY_BINDINGS`, `ENTRY_POINTS`, `GPU_TABLES`, and `STRUCT_SIZES`.
    - Maintain transactional init rollback and idempotent `dispose()` with zero GPU leaks.
 5. **`src/host/`** — Thin browser/input/fixed-step glue (`main.ts`) wiring `createProgramStreaming`, `createSlabRuntime`, `createFixedStepAccumulator`, and `KeyboardState`.
+   - When `src/sim/` defines CPU `@tune` functions, call `await runtime.autotune(...)` once after boot (`runtime.fork()` and `forkAsync()` preserve the tuned config). When adding GPU particles, prefer `await createTunedGpuParticlePool({ device })` from `@hull-lang/engine/parts/particles/pool`.
 
 ## Code & Modularity Guardrails
 

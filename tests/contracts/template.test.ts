@@ -147,6 +147,15 @@ describe("templates/game static hygiene & line budgets", () => {
     expect(isRecord(peers) && peers["@hull-lang/vite"]).toBe("^0.9.1");
     expect(isRecord(peerMeta) && isRecord(peerMeta["@hull-lang/vite"]) && peerMeta["@hull-lang/vite"]["optional"]).toBe(true);
   });
+
+  test(".gitignore exists (not _gitignore) and ignores node_modules/ and .env", () => {
+    expect(existsSync(resolve(TEMPLATE_DIR, "_gitignore"))).toBe(false);
+    const gitignorePath = resolve(TEMPLATE_DIR, ".gitignore");
+    expect(existsSync(gitignorePath)).toBe(true);
+    const body = readFileSync(gitignorePath, "utf8");
+    expect(body).toContain("node_modules/");
+    expect(body).toContain(".env");
+  });
 });
 
 describe("templates/game live compiler, determinism, layer, controls & GPU verification", () => {

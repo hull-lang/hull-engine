@@ -165,11 +165,17 @@ function boot(): void {
   let tornDown = false;
 
   const cleanup = (): void => {
+    if (tornDown) return;
     tornDown = true;
+    window.removeEventListener("pagehide", onPageHide);
     activeHost?.dispose();
     activeHost = null;
   };
-  window.addEventListener("pagehide", cleanup, { once: true });
+  const onPageHide = (ev: PageTransitionEvent): void => {
+    if (ev.persisted) return;
+    cleanup();
+  };
+  window.addEventListener("pagehide", onPageHide);
 
   void mountGame(el).then(
     (host) => {
