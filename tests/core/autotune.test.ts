@@ -145,6 +145,28 @@ describe("SlabRuntime.autotune() with real Hull 0.9.0 @tune Wasm modules", () =>
         // Applied directly onto the live Wasm program.
         expect(rt.program.getTuneConfig("step_bodies")).toEqual({ tile: k.tile, unroll: k.unroll });
 
+        // Both fork() and forkAsync() preserve autotuned and explicit non-default (tile, unroll) configs.
+        const altTile = space.tiles.find((t) => t !== space.defaultTile) ?? space.defaultTile;
+        const altUnroll = space.unrolls.find((u) => u !== space.defaultUnroll) ?? space.defaultUnroll;
+        expect(altTile).not.toBe(space.defaultTile);
+        expect(altUnroll).not.toBe(space.defaultUnroll);
+        const tunedCfg = { tile: k.tile, unroll: k.unroll };
+        for (const [idx, target] of [tunedCfg, { tile: altTile, unroll: altUnroll }].entries()) {
+          if (idx > 0) rt.program.setTuneConfig("step_bodies", target.tile, target.unroll);
+          const syncFork = rt.fork();
+          const asyncFork = await rt.forkAsync();
+          try {
+            expect(syncFork.program.getTuneConfig("step_bodies")).toEqual(target);
+            expect(asyncFork.program.getTuneConfig("step_bodies")).toEqual(target);
+            syncFork.program.setTuneConfig("step_bodies", space.defaultTile, space.defaultUnroll);
+            expect(rt.program.getTuneConfig("step_bodies")).toEqual(target);
+          } finally {
+            syncFork.dispose();
+            asyncFork.dispose();
+          }
+        }
+        rt.program.setTuneConfig("step_bodies", k.tile, k.unroll);
+
         // Bit-exact 0-byte linear-memory invariance across all tuning probes.
         const afterSnap = rt.snapshot();
         expect(afterSnap).toEqual(beforeSnap);

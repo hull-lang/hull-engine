@@ -31,6 +31,7 @@ rt.dispose();
 Key methods: `snapshot()`, `snapshotInto(dst)`, `restore(snap, fromLayout?)`, `fork()`, `forkAsync()`, `safeStep(fn, label?)`, `autotune(probeInvoke, opts?)`, `readTick()`, `readCell(table, col, row)`, `writeCell(table, col, row, value)`, `inspectTable(name, limit?)`, `inspectAllTables(limit?)`, `diffWith(otherSnap, opts?)`, `dispose()`.
 
 - **`autotune(probeInvoke, opts?)`** delegates to `@hull-lang/sdk`'s `tuneWasmProgram` using `this.module.HULL_TUNE_SPACES` and `this.layout`, snapshotting and restoring linear memory `[0, totalBytes)` around every probe so live simulation state is bit-exact invariant. Programs without `@tune` functions remain 100% compatible (returning an empty `kernels` record).
+- **`fork()` & `forkAsync()`** clone `[0, totalBytes)` linear memory and copy every active `@tune` `(tile, unroll)` configuration in `HULL_TUNE_SPACES` onto the child instance, disposing the child transactionally if cloning fails or if the parent is disposed during `forkAsync()`.
 
 ## Fixed-Step Loop, Input, Audio & Capture
 
@@ -88,7 +89,7 @@ Run the full verification pipeline before landing any engine or game change:
 1. **Static proofs & layer boundaries (`<5 ms`)**:
    ```sh
    hull check --budget tests/fixtures/cove/cove.hull
-   hull check --wgsl parts/water/ocean.hull
+   hull build parts/water/ocean.hull --target=wasm --format=esm --out=dist/ocean && hull check --wgsl dist/ocean/render.wgsl
    ```
 2. **Determinism & reset hygiene (`hull run`)**:
    ```sh
