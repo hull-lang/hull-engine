@@ -1,0 +1,183 @@
+// Pure Hull Damped Logit-Space Kaczmarz / Gauss-Newton Online Adaptation Head (up to 16 -> 4).
+// Uses native Hull 0.12.0 `tanh()` and exact `atanh(g) = 0.5 * log((1 + g) / (1 - g))`
+// with configurable (gain, ridge, dz_clamp, bias_lr) damping to prevent forgetting spikes.
+
+@budget(hull_kb: 16, tables: 5)
+
+hull AdaptConfig[1] {
+  in_dim: u32
+  out_dim: u32
+  gain: f32
+  ridge: f32
+  dz_clamp: f32
+  bias_lr: f32
+}
+
+hull AdaptWeights[1] {
+  w: [64]f32
+  b: [4]f32
+}
+
+hull AdaptInput[1] {
+  x: [16]f32
+  goal: [4]f32
+}
+
+hull AdaptOut[1] {
+  logit: [4]f32
+  pred: [4]f32
+  last_dz: [4]f32
+  last_step: [4]f32
+}
+
+hull AdaptStats[1] {
+  updates: u32
+  last_norm_sq: f32
+  last_mse: f32
+}
+
+@shared
+fn atanh_clamped(y: f32) -> f32 {
+  let g = clamp(y, -0.999, 0.999)
+  let num = max(1.0 + g, 0.001)
+  let den = max(1.0 - g, 0.001)
+  return 0.5 * log(num / den)
+}
+
+pub action adapt_init(
+  in_dim: u32,
+  out_dim: u32,
+  gain: f32,
+  ridge: f32,
+  dz_clamp: f32,
+  bias_lr: f32,
+) effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+
+  AdaptConfig.in_dim[0] = clamp(in_dim, u32(1), u32(16))
+  AdaptConfig.out_dim[0] = clamp(out_dim, u32(1), u32(4))
+  AdaptConfig.gain[0] = clamp(gain, 0.0, 2.0)
+  AdaptConfig.ridge[0] = max(ridge, 0.0)
+  AdaptConfig.dz_clamp[0] = max(dz_clamp, 0.05)
+  AdaptConfig.bias_lr[0] = clamp(bias_lr, 0.0, 1.0)
+
+  for i in 0..64 {
+    AdaptWeights.w[i] = 0.0
+  }
+  for o in 0..4 {
+    AdaptWeights.b[o] = 0.0
+    AdaptInput.goal[o] = 0.0
+    AdaptOut.logit[o] = 0.0
+    AdaptOut.pred[o] = 0.0
+    AdaptOut.last_dz[o] = 0.0
+    AdaptOut.last_step[o] = 0.0
+  }
+  for i in 0..16 {
+    AdaptInput.x[i] = 0.0
+  }
+  AdaptStats.updates[0] = u32(0)
+  AdaptStats.last_norm_sq[0] = 0.0
+  AdaptStats.last_mse[0] = 0.0
+}
+
+pub action adapt_reset_weights() effects pure {
+  AdaptWeights.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+
+  for i in 0..64 {
+    AdaptWeights.w[i] = 0.0
+  }
+  for o in 0..4 {
+    AdaptWeights.b[o] = 0.0
+    AdaptOut.logit[o] = 0.0
+    AdaptOut.pred[o] = 0.0
+    AdaptOut.last_dz[o] = 0.0
+    AdaptOut.last_step[o] = 0.0
+  }
+  AdaptStats.updates[0] = u32(0)
+  AdaptStats.last_norm_sq[0] = 0.0
+  AdaptStats.last_mse[0] = 0.0
+}
+
+pub action adapt_forward() effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+
+  let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
+  let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
+
+  for o in 0..m {
+    let row = o * 16
+    let mut acc: f32 = AdaptWeights.b[o]
+    for i in 0..d {
+      acc += AdaptWeights.w[row + i] * AdaptInput.x[i]
+    }
+    AdaptOut.logit[o] = acc
+    AdaptOut.pred[o] = tanh(acc)
+  }
+}
+
+pub action adapt_step() effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+
+  let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
+  let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
+  let gain = clamp(AdaptConfig.gain[0], 0.0, 2.0)
+  let ridge = max(AdaptConfig.ridge[0], 0.0)
+  let dz_max = max(AdaptConfig.dz_clamp[0], 0.05)
+  let b_lr = clamp(AdaptConfig.bias_lr[0], 0.0, 1.0)
+
+  let mut norm_sq: f32 = 0.0
+  for i in 0..d {
+    let xi = AdaptInput.x[i]
+    norm_sq += xi * xi
+  }
+  AdaptStats.last_norm_sq[0] = norm_sq
+
+  let denom = max(norm_sq + b_lr + ridge, 0.0001)
+  let mut mse_sum: f32 = 0.0
+
+  for o in 0..m {
+    let row = o * 16
+    let mut z0: f32 = AdaptWeights.b[o]
+    for i in 0..d {
+      z0 += AdaptWeights.w[row + i] * AdaptInput.x[i]
+    }
+    let y0 = tanh(z0)
+    let g = clamp(AdaptInput.goal[o], -0.999, 0.999)
+    let err = g - y0
+    mse_sum += err * err
+
+    let z_target = atanh_clamped(g)
+    let dz = clamp(z_target - z0, -dz_max, dz_max)
+    let step = (gain * dz) / denom
+    AdaptOut.last_dz[o] = dz
+    AdaptOut.last_step[o] = step
+
+    for i in 0..d {
+      AdaptWeights.w[row + i] += step * AdaptInput.x[i]
+    }
+    AdaptWeights.b[o] += step * b_lr
+
+    let mut z1: f32 = AdaptWeights.b[o]
+    for i in 0..d {
+      z1 += AdaptWeights.w[row + i] * AdaptInput.x[i]
+    }
+    AdaptOut.logit[o] = z1
+    AdaptOut.pred[o] = tanh(z1)
+  }
+
+  AdaptStats.last_mse[0] = mse_sum / f32(m)
+  AdaptStats.updates[0] += u32(1)
+}

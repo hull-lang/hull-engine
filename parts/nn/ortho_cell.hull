@@ -1,0 +1,140 @@
+// Pure Hull Reduction-Free DyT (tanh(alpha * x)) + Rank-1 Householder Orthogonal Cell (O(k), k <= 16).
+// Applies H = I - beta * v v^T / ||v||^2 in O(k) with zero k x k matrix materialization
+// and zero cross-lane RMSNorm reductions.
+
+@budget(hull_kb: 16, tables: 4)
+
+hull OrthoConfig[1] {
+  dim: u32
+  alpha: f32
+  beta: f32
+}
+
+hull OrthoParams[1] {
+  v: [16]f32
+  w_in: [16]f32
+  b_in: [16]f32
+  gamma: [16]f32
+  shift: [16]f32
+}
+
+hull OrthoState[1] {
+  h: [16]f32
+  x: [16]f32
+}
+
+hull OrthoStats[1] {
+  step_count: u32
+  norm_sq: f32
+  last_v_norm_sq: f32
+}
+
+@shared
+fn dyt_scalar(x: f32, alpha: f32, gamma: f32, shift: f32) -> f32 {
+  return gamma * tanh(alpha * x) + shift
+}
+
+pub action ortho_init(dim: u32, alpha: f32, beta: f32) effects pure {
+  OrthoConfig.len = u32(1)
+  OrthoParams.len = u32(1)
+  OrthoState.len = u32(1)
+  OrthoStats.len = u32(1)
+
+  OrthoConfig.dim[0] = clamp(dim, u32(1), u32(16))
+  OrthoConfig.alpha[0] = alpha
+  OrthoConfig.beta[0] = beta
+
+  for i in 0..16 {
+    OrthoParams.v[i] = 0.0
+    OrthoParams.w_in[i] = 1.0
+    OrthoParams.b_in[i] = 0.0
+    OrthoParams.gamma[i] = 1.0
+    OrthoParams.shift[i] = 0.0
+    OrthoState.h[i] = 0.0
+    OrthoState.x[i] = 0.0
+  }
+
+  OrthoStats.step_count[0] = u32(0)
+  OrthoStats.norm_sq[0] = 0.0
+  OrthoStats.last_v_norm_sq[0] = 0.0
+}
+
+// Pure O(k) rank-1 Householder reflection: h <- (I - beta * v v^T / ||v||^2) h.
+// When beta = 2.0, H is strictly orthogonal and preserves ||h||_2 exactly.
+pub action apply_householder_step() effects pure {
+  OrthoConfig.len = u32(1)
+  OrthoParams.len = u32(1)
+  OrthoState.len = u32(1)
+  OrthoStats.len = u32(1)
+
+  let k: i32 = i32(clamp(OrthoConfig.dim[0], u32(1), u32(16)))
+  let beta = OrthoConfig.beta[0]
+
+  let mut vv: f32 = 0.0
+  for i in 0..k {
+    let vi = OrthoParams.v[i]
+    vv += vi * vi
+  }
+  OrthoStats.last_v_norm_sq[0] = vv
+
+  if vv > 0.000000000001 {
+    let mut vh: f32 = 0.0
+    for i in 0..k {
+      vh += OrthoParams.v[i] * OrthoState.h[i]
+    }
+    let scale = (beta * vh) / vv
+    for i in 0..k {
+      OrthoState.h[i] = OrthoState.h[i] - scale * OrthoParams.v[i]
+    }
+  }
+
+  let mut h_norm_sq: f32 = 0.0
+  for i in 0..k {
+    let hi = OrthoState.h[i]
+    h_norm_sq += hi * hi
+  }
+  OrthoStats.norm_sq[0] = h_norm_sq
+  OrthoStats.step_count[0] += u32(1)
+}
+
+// O(k) Householder state transition + input injection + reduction-free elementwise DyT snap:
+//   h_rot = (I - beta * v v^T / ||v||^2) h
+//   h_next[i] = gamma[i] * tanh(alpha * (h_rot[i] + w_in[i] * x[i] + b_in[i])) + shift[i]
+pub action step_dyt_ortho_cell() effects pure {
+  OrthoConfig.len = u32(1)
+  OrthoParams.len = u32(1)
+  OrthoState.len = u32(1)
+  OrthoStats.len = u32(1)
+
+  let k: i32 = i32(clamp(OrthoConfig.dim[0], u32(1), u32(16)))
+  let alpha = OrthoConfig.alpha[0]
+  let beta = OrthoConfig.beta[0]
+
+  let mut vv: f32 = 0.0
+  for i in 0..k {
+    let vi = OrthoParams.v[i]
+    vv += vi * vi
+  }
+  OrthoStats.last_v_norm_sq[0] = vv
+
+  let mut scale: f32 = 0.0
+  if vv > 0.000000000001 {
+    let mut vh: f32 = 0.0
+    for i in 0..k {
+      vh += OrthoParams.v[i] * OrthoState.h[i]
+    }
+    scale = (beta * vh) / vv
+  }
+
+  let mut h_norm_sq: f32 = 0.0
+  for i in 0..k {
+    let h_rot = OrthoState.h[i] - scale * OrthoParams.v[i]
+    let pre = h_rot + OrthoParams.w_in[i] * OrthoState.x[i] + OrthoParams.b_in[i]
+    let h_next = dyt_scalar(pre, alpha, OrthoParams.gamma[i], OrthoParams.shift[i])
+    OrthoState.h[i] = h_next
+    h_norm_sq += h_next * h_next
+  }
+
+  OrthoStats.norm_sq[0] = h_norm_sq
+  OrthoStats.step_count[0] += u32(1)
+}

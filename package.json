@@ -37,9 +37,12 @@
     "build:arena": "node scripts/run-hull.mjs hull build tests/fixtures/arena/arena.hull --target=wasm --format=esm --out=dist/fixture-arena",
     "build:cove": "node scripts/run-hull.mjs hull build tests/fixtures/cove/cove.hull --target=wasm --format=esm --out=dist/sunny-cove",
     "build:mlp": "node scripts/run-hull.mjs hull build parts/nn/mlp_infer.hull --target=wasm --format=esm --out=dist/mlp",
-    "build:wasm": "bun run build:arena && bun run build:cove && bun run build:mlp",
+    "build:online-adapt": "node scripts/run-hull.mjs hull build parts/nn/online_adapt.hull --target=wasm --format=esm --out=dist/online-adapt",
+    "build:ortho-cell": "node scripts/run-hull.mjs hull build parts/nn/ortho_cell.hull --target=wasm --format=esm --out=dist/ortho-cell",
+    "build:fact-graph": "node scripts/run-hull.mjs hull build core/fact_graph.hull --target=wasm --format=esm --out=dist/fact-graph",
+    "build:wasm": "bun run build:arena && bun run build:cove && bun run build:mlp && bun run build:online-adapt && bun run build:ortho-cell && bun run build:fact-graph",
     "types": "node scripts/run-hull.mjs bunx hull-vite types . --src-dir=core --out=.hull-types/core.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=parts --out=.hull-types/parts.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=tests/fixtures/arena --out=.hull-types/fixture-arena.d.ts && node scripts/run-hull.mjs bunx hull-vite types . --src-dir=tests/fixtures/cove --out=.hull-types/fixture-cove.d.ts",
-    "check:hull": "node scripts/run-hull.mjs hull check core/surface.hull && node scripts/run-hull.mjs hull check core/mesh/skin.hull && node scripts/run-hull.mjs hull check core/assets/turntable.hull && node scripts/run-hull.mjs hull check core/scene/uniforms.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/arena/arena.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/cove/cove.hull && node scripts/run-hull.mjs hull check core/render/cull.hull && node scripts/run-hull.mjs hull check core/render/debug.hull && node scripts/run-hull.mjs hull check parts/atmosphere/sky.hull && node scripts/run-hull.mjs hull check parts/water/ocean.hull && node scripts/run-hull.mjs hull check parts/particles/pool.hull && node scripts/run-hull.mjs hull check parts/particles/render.hull && node scripts/run-hull.mjs hull check parts/nn/rl_slab.hull && node scripts/run-hull.mjs hull check parts/nn/mlp_infer.hull && node scripts/run-hull.mjs hull check tests/fixtures/arena/arena_render.hull",
+    "check:hull": "node scripts/run-hull.mjs hull check core/surface.hull && node scripts/run-hull.mjs hull check --budget core/fact_graph.hull && node scripts/run-hull.mjs hull check core/mesh/skin.hull && node scripts/run-hull.mjs hull check core/assets/turntable.hull && node scripts/run-hull.mjs hull check core/scene/uniforms.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/arena/arena.hull && node scripts/run-hull.mjs hull check --budget tests/fixtures/cove/cove.hull && node scripts/run-hull.mjs hull check core/render/cull.hull && node scripts/run-hull.mjs hull check core/render/debug.hull && node scripts/run-hull.mjs hull check parts/atmosphere/sky.hull && node scripts/run-hull.mjs hull check parts/water/ocean.hull && node scripts/run-hull.mjs hull check parts/particles/pool.hull && node scripts/run-hull.mjs hull check parts/particles/render.hull && node scripts/run-hull.mjs hull check parts/nn/rl_slab.hull && node scripts/run-hull.mjs hull check parts/nn/mlp_infer.hull && node scripts/run-hull.mjs hull check --budget parts/nn/online_adapt.hull && node scripts/run-hull.mjs hull check --budget parts/nn/ortho_cell.hull && node scripts/run-hull.mjs hull check tests/fixtures/arena/arena_render.hull",
     "typecheck": "bunx tsc -b --force",
     "inspect": "bun core/host/inspect.ts",
     "test:unit": "node scripts/run-hull.mjs bun test tests/",
@@ -48,10 +51,10 @@
     "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.9.1"
+    "@hull-lang/sdk": "^0.12.0"
   },
   "peerDependencies": {
-    "@hull-lang/vite": "^0.9.1"
+    "@hull-lang/vite": "^0.12.0"
   },
   "peerDependenciesMeta": {
     "@hull-lang/vite": {
@@ -59,7 +62,7 @@
     }
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.9.1",
+    "@hull-lang/vite": "^0.12.0",
     "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",

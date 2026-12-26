@@ -1,0 +1,218 @@
+// Deterministic Zero-Forgetting SoA CSR Fact-Graph (`core/fact_graph.hull`).
+// - Alive-masked SoA FactAtoms[1] (2048 slots) with O(1) surgical tombstone delete
+// - Exact 64-bit symbol hash lookup returning highest-version live atom (0% tombstoned leakage)
+// - Inverse-degree IDF-weighted sparse CSR Personalized PageRank masking out tombstoned
+//   sources AND destinations (0% stale leakage across multi-hop propagation)
+
+@budget(hull_kb: 256, tables: 4)
+
+hull FactGraphMeta[1] {
+  num_atoms: u32
+  num_edges: u32
+  alive_count: u32
+  ppr_steps: u32
+}
+
+hull FactAtoms[1] {
+  alive: [2048]u32
+  doc_id: [2048]u32
+  atom_type: [2048]u32
+  sym_hash0: [2048]u32
+  sym_hash1: [2048]u32
+  version: [2048]u32
+  inv_sqrt_deg: [2048]f32
+}
+
+hull FactEdges[1] {
+  row_off: [2049]u32
+  col_dst: [8192]u32
+}
+
+hull FactPprWork[1] {
+  seed_score: [2048]f32
+  prob_cur: [2048]f32
+  prob_next: [2048]f32
+  query_out: [2048]f32
+}
+
+pub action reset_graph() effects pure {
+  FactGraphMeta.len = u32(1)
+  FactAtoms.len = u32(1)
+  FactEdges.len = u32(1)
+  FactPprWork.len = u32(1)
+
+  FactGraphMeta.num_atoms[0] = u32(0)
+  FactGraphMeta.num_edges[0] = u32(0)
+  FactGraphMeta.alive_count[0] = u32(0)
+  FactGraphMeta.ppr_steps[0] = u32(0)
+
+  for i in 0..2048 {
+    FactAtoms.alive[i] = u32(0)
+    FactAtoms.doc_id[i] = u32(0)
+    FactAtoms.atom_type[i] = u32(0)
+    FactAtoms.sym_hash0[i] = u32(0)
+    FactAtoms.sym_hash1[i] = u32(0)
+    FactAtoms.version[i] = u32(0)
+    FactAtoms.inv_sqrt_deg[i] = 0.0
+    FactEdges.row_off[i] = u32(0)
+    FactPprWork.seed_score[i] = 0.0
+    FactPprWork.prob_cur[i] = 0.0
+    FactPprWork.prob_next[i] = 0.0
+    FactPprWork.query_out[i] = 0.0
+  }
+  FactEdges.row_off[2048] = u32(0)
+  for e in 0..8192 {
+    FactEdges.col_dst[e] = u32(0)
+  }
+}
+
+// O(1) surgical delete: marks atom tombstoned, decrements alive_count, zeroes PPR work slots.
+pub action tombstone_atom(atom_idx: u32) effects pure {
+  FactGraphMeta.len = u32(1)
+  FactAtoms.len = u32(1)
+  FactPprWork.len = u32(1)
+
+  let n = clamp(FactGraphMeta.num_atoms[0], u32(0), u32(2048))
+  if atom_idx < n {
+    let idx: i32 = i32(clamp(atom_idx, u32(0), u32(2047)))
+    if FactAtoms.alive[idx] == u32(1) {
+      FactAtoms.alive[idx] = u32(0)
+      if FactGraphMeta.alive_count[0] > u32(0) {
+        FactGraphMeta.alive_count[0] -= u32(1)
+      }
+    }
+    FactPprWork.seed_score[idx] = 0.0
+    FactPprWork.prob_cur[idx] = 0.0
+    FactPprWork.prob_next[idx] = 0.0
+    FactPprWork.query_out[idx] = 0.0
+  }
+}
+
+// Tombstones every live atom belonging to target_doc.
+pub action tombstone_doc(target_doc: u32) effects pure {
+  FactGraphMeta.len = u32(1)
+  FactAtoms.len = u32(1)
+  FactPprWork.len = u32(1)
+
+  let n: i32 = i32(clamp(FactGraphMeta.num_atoms[0], u32(0), u32(2048)))
+  let mut removed: u32 = u32(0)
+  for i in 0..n {
+    if FactAtoms.alive[i] == u32(1) and FactAtoms.doc_id[i] == target_doc {
+      FactAtoms.alive[i] = u32(0)
+      FactPprWork.seed_score[i] = 0.0
+      FactPprWork.prob_cur[i] = 0.0
+      FactPprWork.prob_next[i] = 0.0
+      FactPprWork.query_out[i] = 0.0
+      removed += u32(1)
+    }
+  }
+  if FactGraphMeta.alive_count[0] >= removed {
+    FactGraphMeta.alive_count[0] -= removed
+  } else {
+    FactGraphMeta.alive_count[0] = u32(0)
+  }
+}
+
+// Exact symbol hash lookup scanning live atoms only (0% tombstoned leakage).
+// Returns index of highest-version live match, or -1 if none exists.
+pub action lookup_exact(h0: u32, h1: u32) -> i32 effects pure {
+  FactGraphMeta.len = u32(1)
+  FactAtoms.len = u32(1)
+
+  if h0 == u32(0) and h1 == u32(0) {
+    return i32(-1)
+  }
+
+  let n: i32 = i32(clamp(FactGraphMeta.num_atoms[0], u32(0), u32(2048)))
+  let mut best_idx: i32 = i32(-1)
+  let mut best_ver: u32 = u32(0)
+
+  for i in 0..n {
+    if FactAtoms.alive[i] == u32(1) {
+      if FactAtoms.sym_hash0[i] == h0 and FactAtoms.sym_hash1[i] == h1 {
+        let ver = FactAtoms.version[i]
+        if best_idx < i32(0) or ver >= best_ver {
+          best_idx = i
+          best_ver = ver
+        }
+      }
+    }
+  }
+  return clamp(best_idx, i32(-1), i32(2047))
+}
+
+// Inverse-degree IDF-weighted sparse CSR Personalized PageRank strictly over live atoms.
+// `alpha` is the propagation/damping factor in [0, 1] (teleport weight = 1 - alpha).
+// Strictly masks out tombstoned source AND destination atoms (0% stale leakage).
+pub action run_ppr(alpha: f32, steps: u32) effects pure {
+  FactGraphMeta.len = u32(1)
+  FactAtoms.len = u32(1)
+  FactEdges.len = u32(1)
+  FactPprWork.len = u32(1)
+
+  let n_u32 = clamp(FactGraphMeta.num_atoms[0], u32(0), u32(2048))
+  let n: i32 = i32(n_u32)
+  let lam = clamp(alpha, 0.0, 1.0)
+  let teleport = clamp(1.0 - lam, 0.0, 1.0)
+  let steps_u32 = clamp(steps, u32(0), u32(64))
+  let num_steps: i32 = i32(steps_u32)
+
+  for i in 0..n {
+    if FactAtoms.alive[i] == u32(1) {
+      FactPprWork.prob_cur[i] = FactPprWork.seed_score[i]
+    } else {
+      FactPprWork.prob_cur[i] = 0.0
+    }
+    FactPprWork.prob_next[i] = 0.0
+    FactPprWork.query_out[i] = 0.0
+  }
+
+  for _step in 0..num_steps {
+    for i in 0..n {
+      if FactAtoms.alive[i] == u32(1) {
+        FactPprWork.prob_next[i] = teleport * FactPprWork.seed_score[i]
+      } else {
+        FactPprWork.prob_next[i] = 0.0
+      }
+    }
+
+    for src in 0..n {
+      if FactAtoms.alive[src] == u32(1) {
+        let p_src = FactPprWork.prob_cur[src]
+        if p_src > 0.000001 {
+          let start_e: i32 = i32(clamp(FactEdges.row_off[src], u32(0), u32(8192)))
+          let end_e: i32 = i32(clamp(FactEdges.row_off[src + 1], u32(start_e), u32(8192)))
+          let deg: i32 = end_e - start_e
+          let src_w = lam * p_src * FactAtoms.inv_sqrt_deg[src]
+          for k in 0..deg {
+            let e_idx: i32 = clamp(start_e + k, 0, 8191)
+            let dst = FactEdges.col_dst[e_idx]
+            if dst < n_u32 {
+              let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
+              if FactAtoms.alive[dst_idx] == u32(1) {
+                FactPprWork.prob_next[dst_idx] += src_w * FactAtoms.inv_sqrt_deg[dst_idx]
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for i in 0..n {
+      if FactAtoms.alive[i] == u32(1) {
+        FactPprWork.prob_cur[i] = FactPprWork.prob_next[i]
+      } else {
+        FactPprWork.prob_cur[i] = 0.0
+      }
+    }
+  }
+
+  for i in 0..n {
+    if FactAtoms.alive[i] == u32(1) {
+      FactPprWork.query_out[i] = FactPprWork.prob_cur[i]
+    } else {
+      FactPprWork.query_out[i] = 0.0
+    }
+  }
+  FactGraphMeta.ppr_steps[0] = steps_u32
+}

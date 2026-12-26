@@ -101,25 +101,31 @@ particlesPass.draw(renderPass);
 
 `createParticleRenderPass` (`parts/particles/render.ts`) defaults to `msaaCount: 4` and automatic sRGB encoding (`!format.endsWith("-srgb")`) to compose cleanly with `createCoreRenderTargets`, `createSkyPass`, and `createOceanPass`, rendering soft billboards and velocity/axis-aligned streaks directly from `pool.buffer` with zero CPU readback.
 
-## Micro-Neural-Network Inference (`parts/nn/`)
+## Deterministic Neural Primitives (`parts/nn/`)
 
-`parts/nn/` provides a deterministic `64 -> 64 -> 6` MLP (`4,550` `f32` weights = `18,200 B`) compiled to Wasm SIMD128 (`parts/nn/mlp_infer.hull`) with zero duplicated JS math.
+`parts/nn/` ships three pure `.hull` Wasm neural primitives with zero duplicated JS math:
 
+- **`parts/nn/mlp_infer.hull` + `parts/nn/weights.ts`**: Deterministic `64 -> 64 -> 6` MLP (`4,550` `f32` weights = `18,200 B`) compiled to Wasm SIMD128 (`createWasmMlpRunner`, `encodeWeightsBinary`/`decodeWeightsBinary`, `quantizeWeightsInt8`/`dequantizeWeightsInt8`, `createRandomWeights`).
 - **`parts/nn/rl_slab.hull`**: Domain-neutral `AgentObs[32]` (`obs: [2048]f32`, 32 actors × 64 normalized floats) and `Episode[1]` (`done`, `truncated`, `outcome`, `reward`, `score`, `progress`, `step`) plus `rl_reset_slab()`.
-- **`parts/nn/weights.ts`**:
-  - `createWasmMlpRunner(program, initialWeights?)` -> `{ loadWeights, loadWeightsBinary, inferVector(obs, obsOffset, outVec, outOffset?), dispose }`
-  - `encodeWeightsBinary` / `decodeWeightsBinary` (exact `18,200 B` little-endian `.bin`)
-  - `quantizeWeightsInt8` / `dequantizeWeightsInt8` (symmetric per-tensor `int8`)
-  - `createRandomWeights(seed, std?)`, `fillGaussianNoise(seed, out, std?)`, `hashSeedU32(x)`
+- **`parts/nn/online_adapt.hull` + `parts/nn/online_adapt.ts`**: Damped logit-space Kaczmarz / Gauss-Newton online adaptation head (configurable up to `16 -> 4`, using Hull `0.12.0` native `tanh()` and exact `0.5 * log((1 + g) / (1 - g))`). `DEFAULT_ONLINE_ADAPT_CONFIG` (`gain: 0.9, ridge: 0.1, dzClamp: 3.5, biasLr: 0.02`) is Pareto-verified for `>50%` 1-shot RMSE reduction, `100%` saturated sign-reversal recovery, and `<0.25` held-out forgetting RMSE.
+- **`parts/nn/ortho_cell.hull` + `parts/nn/ortho_cell.ts`**: Reduction-free `DyT` (`gamma * tanh(alpha * x) + shift`) + `O(k)` rank-1 Householder orthogonal state-transition cell (`k <= 16`, `H = I - beta * v v^T / ||v||^2`). Supports both pure orthogonal reflection (`apply_householder_step`, conserving `||h||_2` within `1e-4` over 64 steps) and bounded `DyT`-snapped recurrent stepping (`step_dyt_ortho_cell`) with zero `k x k` matrix materialization and zero cross-lane reductions.
 
 ```ts
 import { createProgram } from "@hull-lang/engine/parts/nn/mlp_infer.hull?wasm";
 import { createWasmMlpRunner, createRandomWeights } from "@hull-lang/engine/parts/nn/weights";
+import { createOnlineAdaptRunner, loadOnlineAdaptProgram } from "@hull-lang/engine/parts/nn/online_adapt";
+import { createOrthoCellRunner, loadOrthoCellProgram } from "@hull-lang/engine/parts/nn/ortho_cell";
 
 const runner = createWasmMlpRunner(createProgram(), createRandomWeights(1337));
 const obs = new Float32Array(64);
 const action = new Float32Array(6);
 runner.inferVector(obs, 0, action);
+
+const adapter = createOnlineAdaptRunner(await loadOnlineAdaptProgram());
+adapter.adapt(features16, targetGoal4);
+
+const ortho = createOrthoCellRunner(await loadOrthoCellProgram());
+ortho.stepDyT(input16, reflectionV16);
 ```
 
 ## Rollback Netcode Primitives (`parts/net/`)

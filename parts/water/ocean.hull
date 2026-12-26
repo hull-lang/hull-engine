@@ -288,7 +288,7 @@ fn ocean_surface_shade(
 // Indexed ocean grid vertex shader: `stride = grid_res + 1`.
 @vertex
 fn vs_ocean(@builtin(vertex_index) vi: u32, u: OceanUniforms) -> OceanVsOut {
-  let res = max(u32(u.grid0.z), u32(1))
+  let res = clamp(u32(u.grid0.z), u32(1), u32(65535))
   let stride = res + u32(1)
   let gx = vi % stride
   let gz = vi / stride

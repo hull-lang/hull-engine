@@ -154,11 +154,15 @@ describe("Repository invariants & package provenance", () => {
         "dist/types/core/host/runtime.d.ts",
         "dist/types/core/host/slab_codec.d.ts",
         "dist/types/core/host/slab_tune.d.ts",
+        "dist/types/core/host/fact_graph.d.ts",
+        "dist/types/core/host/bench.d.ts",
         "dist/types/parts/atmosphere/sky.d.ts",
         "dist/types/parts/water/ocean.d.ts",
         "dist/types/parts/particles/pool.d.ts",
         "dist/types/parts/particles/pool_tune.d.ts",
         "dist/types/parts/particles/render.d.ts",
+        "dist/types/parts/nn/online_adapt.d.ts",
+        "dist/types/parts/nn/ortho_cell.d.ts",
       ]) {
         expect(readFileSync(resolve(ROOT, rel), "utf8")).not.toContain(".hull?");
       }

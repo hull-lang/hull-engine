@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early beta — very unstable.** `@hull-lang/engine` is under active development. Slab layouts, presets, and TypeScript APIs may change without notice.
 
-**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.9.1`, `@hull-lang/sdk@^0.9.1`, `@hull-lang/vite@^0.9.1`). It gives humans and coding agents a shared simulation slab, 3D physics, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, and SIMD128 micro-neural-network inference—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
+**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.12.0`, `@hull-lang/sdk@^0.12.0`, `@hull-lang/vite@^0.12.0`). It gives humans and coding agents a shared simulation slab, 3D physics, a deterministic CSR fact-graph, a 5-mode camera, GPU frustum culling, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, headless kernel micro-bench/parity tooling, and deterministic neural primitives—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
 
 Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
 
@@ -46,18 +46,19 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 ├── slab.hull         Canonical SoA tables: Clock, Input, Camera, Transforms, Colliders, Contacts, events
 ├── surface.hull      Domain-neutral physics + PBR surface material LUT (`SurfaceMaterials[256]`, open `flags` bitmask)
 ├── physics.hull      3D OBB raycasts, sphere overlaps, 3D solid collisions, clearance, opt-in circle bounds
+├── fact_graph.hull   Deterministic zero-forgetting SoA CSR fact-graph (`O(1)` tombstones, exact lookup, IDF-weighted PPR)
 ├── render/           5-mode CameraRig, 3-pass GPU frustum culler, MSAA targets, debug lines, pass timer, projection
 ├── mesh/             glTF 2.0 scene parser (`parseGlbScene`, quantization, Packed ORM/PNG), MegaBuf, `@gpu_fn` skinning
 ├── assets/           `AssetCatalog`, studio turntable `renderAssetSheet` (4-view & custom poses + PNG), fail-closed `cookAssets`
 ├── level/            Data-driven JSON, LDtk, and 3D GLB marker level loaders + zero-alloc slab hydration
 ├── scene/            256B std140 `SceneUniforms`, opt-in lighting palettes, transactional `SceneManager`, readability metrics
-└── host/             SlabRuntime (snapshot/fork/safeStep/autotune/diff), fixed-step loop, input devices, audio, capture, inspect CLI
+└── host/             SlabRuntime, `fact_graph.ts`, `bench.ts` (parity + interleaved A/B + WGSL cost parser), fixed-step, input, audio, capture, inspect CLI
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
 ├── atmosphere/       Procedural sky pass (clear_day | overcast | storm | night | space) + @shared fog/tonemap
 ├── water/            4-wave @shared surface, 4-point buoyancy, drop-in ocean pass (calm | swell | storm)
 ├── particles/        GPU compute particle pool (`createGpuParticlePool`, `@tune` `createTunedGpuParticlePool`, configurable killY) + default renderer
-├── nn/               Wasm SIMD128 64->64->6 MLP (18.2 KB weights), quantization, RL AgentObs/Episode tables
+├── nn/               Wasm SIMD128 64->64->6 MLP, damped logit-space Kaczmarz (`online_adapt`), reduction-free DyT + Householder (`ortho_cell`), RL slab
 └── net/              Zero-alloc SnapshotRing and RTT/jitter clock-slew NetTimingController
 
 templates/            Starter project templates with compile-time guardrails
