@@ -51,10 +51,10 @@
     "release:bump": "node scripts/release-version.mjs --bump"
   },
   "dependencies": {
-    "@hull-lang/sdk": "^0.12.0"
+    "@hull-lang/sdk": "^0.12.1"
   },
   "peerDependencies": {
-    "@hull-lang/vite": "^0.12.0"
+    "@hull-lang/vite": "^0.12.1"
   },
   "peerDependenciesMeta": {
     "@hull-lang/vite": {
@@ -62,7 +62,7 @@
     }
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.12.0",
+    "@hull-lang/vite": "^0.12.1",
     "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.60",
