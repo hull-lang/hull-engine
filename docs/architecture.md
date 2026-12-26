@@ -10,8 +10,8 @@ core/  <──  parts/  <──  game/
 
 | Layer | May import | Purpose |
 | :--- | :--- | :--- |
-| **`core`** | `core` only | Universal slab layout, 3D spatial physics, 5-mode camera, GPU frustum culling, render targets, debug lines, mesh codecs, host runtime, and CLI inspector. Zero genre assumptions. |
-| **`parts`** | `core`, `parts` | Optional drop-in systems (`atmosphere`, `water`, `particles`, `nn`, `net`) with typed presets and per-frame overrides. Games pay zero cost for unused parts. |
+| **`core`** | `core` only | Universal slab layout, 3D spatial physics, deterministic SoA CSR fact-graph (`core/fact_graph.hull`, `core/host/fact_graph.ts`), 5-mode camera, GPU frustum culling, render targets, debug lines, mesh codecs, host runtime, micro-bench/parity harness (`core/host/bench.ts`), and CLI inspector. Zero genre assumptions. |
+| **`parts`** | `core`, `parts` | Optional drop-in systems (`atmosphere`, `water`, `particles`, `nn` — MLP, damped online adaptation, DyT + Householder orthogonal cell, `net`) with typed presets and per-frame overrides. Games pay zero cost for unused parts. |
 | **`game`** | `core`, `parts` (optional), `self` | Game-specific rules, entities, UI, art direction, and custom shaders composed over engine `@shared fn` helpers. |
 
 Two compilers enforce this graph on every check:

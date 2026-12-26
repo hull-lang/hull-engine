@@ -1,0 +1,360 @@
+// Pure Hull Damped Logit-Space Kaczmarz / Gauss-Newton Online Adaptation Head (up to 16 -> 4).
+// Uses native Hull 0.12.0 `tanh()` and exact `atanh(g) = 0.5 * log((1 + g) / (1 - g))`
+// with scratch-staged Pass-1 preflight and pure-copy Pass-2 commit (zero SIMD/scalar mismatch).
+
+@budget(hull_kb: 16, tables: 6)
+
+hull AdaptConfig[1] {
+  in_dim: u32
+  out_dim: u32
+  gain: f32
+  ridge: f32
+  dz_clamp: f32
+  bias_lr: f32
+}
+
+hull AdaptWeights[1] {
+  w: [64]f32
+  b: [4]f32
+}
+
+hull AdaptInput[1] {
+  x: [16]f32
+  goal: [4]f32
+}
+
+hull AdaptOut[1] {
+  logit: [4]f32
+  pred: [4]f32
+  last_dz: [4]f32
+  last_step: [4]f32
+}
+
+hull AdaptStats[1] {
+  updates: u32
+  last_norm_sq: f32
+  last_mse: f32
+}
+
+@ephemeral hull AdaptScratch[1] {
+  cand_w: [64]f32
+  cand_b: [4]f32
+  cand_logit: [4]f32
+  cand_pred: [4]f32
+  cand_dz: [4]f32
+  cand_step: [4]f32
+  last_ok: u32
+}
+
+@shared
+fn is_finite_f32(v: f32) -> bool {
+  return (v - v) == 0.0
+}
+
+@shared
+fn atanh_clamped(y: f32) -> f32 {
+  let g = clamp(y, -0.999, 0.999)
+  let num = max(1.0 + g, 0.001)
+  let den = max(1.0 - g, 0.001)
+  return 0.5 * log(num / den)
+}
+
+pub action adapt_configure(
+  in_dim: u32,
+  out_dim: u32,
+  gain: f32,
+  ridge: f32,
+  dz_clamp: f32,
+  bias_lr: f32,
+) effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptConfig.in_dim[0] = clamp(in_dim, u32(1), u32(16))
+  AdaptConfig.out_dim[0] = clamp(out_dim, u32(1), u32(4))
+  AdaptConfig.gain[0] = clamp(gain, 0.0, 2.0)
+  AdaptConfig.ridge[0] = max(ridge, 0.0)
+  AdaptConfig.dz_clamp[0] = max(dz_clamp, 0.05)
+  AdaptConfig.bias_lr[0] = clamp(bias_lr, 0.0, 1.0)
+}
+
+pub action adapt_init(
+  in_dim: u32,
+  out_dim: u32,
+  gain: f32,
+  ridge: f32,
+  dz_clamp: f32,
+  bias_lr: f32,
+) effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+  AdaptScratch.len = u32(1)
+
+  AdaptConfig.in_dim[0] = clamp(in_dim, u32(1), u32(16))
+  AdaptConfig.out_dim[0] = clamp(out_dim, u32(1), u32(4))
+  AdaptConfig.gain[0] = clamp(gain, 0.0, 2.0)
+  AdaptConfig.ridge[0] = max(ridge, 0.0)
+  AdaptConfig.dz_clamp[0] = max(dz_clamp, 0.05)
+  AdaptConfig.bias_lr[0] = clamp(bias_lr, 0.0, 1.0)
+
+  for i in 0..64 {
+    AdaptWeights.w[i] = 0.0
+    AdaptScratch.cand_w[i] = 0.0
+  }
+  for o in 0..4 {
+    AdaptWeights.b[o] = 0.0
+    AdaptInput.goal[o] = 0.0
+    AdaptOut.logit[o] = 0.0
+    AdaptOut.pred[o] = 0.0
+    AdaptOut.last_dz[o] = 0.0
+    AdaptOut.last_step[o] = 0.0
+    AdaptScratch.cand_b[o] = 0.0
+    AdaptScratch.cand_logit[o] = 0.0
+    AdaptScratch.cand_pred[o] = 0.0
+    AdaptScratch.cand_dz[o] = 0.0
+    AdaptScratch.cand_step[o] = 0.0
+  }
+  for i in 0..16 {
+    AdaptInput.x[i] = 0.0
+  }
+  AdaptStats.updates[0] = u32(0)
+  AdaptStats.last_norm_sq[0] = 0.0
+  AdaptStats.last_mse[0] = 0.0
+  AdaptScratch.last_ok[0] = u32(1)
+}
+
+pub action adapt_reset_weights() effects pure {
+  AdaptWeights.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+  AdaptScratch.len = u32(1)
+
+  for i in 0..64 {
+    AdaptWeights.w[i] = 0.0
+    AdaptScratch.cand_w[i] = 0.0
+  }
+  for o in 0..4 {
+    AdaptWeights.b[o] = 0.0
+    AdaptOut.logit[o] = 0.0
+    AdaptOut.pred[o] = 0.0
+    AdaptOut.last_dz[o] = 0.0
+    AdaptOut.last_step[o] = 0.0
+    AdaptScratch.cand_b[o] = 0.0
+    AdaptScratch.cand_logit[o] = 0.0
+    AdaptScratch.cand_pred[o] = 0.0
+    AdaptScratch.cand_dz[o] = 0.0
+    AdaptScratch.cand_step[o] = 0.0
+  }
+  AdaptStats.updates[0] = u32(0)
+  AdaptStats.last_norm_sq[0] = 0.0
+  AdaptStats.last_mse[0] = 0.0
+  AdaptScratch.last_ok[0] = u32(1)
+}
+
+pub action adapt_forward() effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+  AdaptScratch.len = u32(1)
+
+  AdaptScratch.last_ok[0] = u32(0)
+  let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
+  let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
+
+  // Pass 1: compute and stage finite candidate logits & predictions in scratch
+  for i in 0..d {
+    if not is_finite_f32(AdaptInput.x[i]) {
+      return
+    }
+  }
+  for o in 0..m {
+    let row = o * 16
+    let mut acc: f32 = AdaptWeights.b[o]
+    if not is_finite_f32(acc) {
+      return
+    }
+    for i in 0..d {
+      let wi = AdaptWeights.w[row + i]
+      if not is_finite_f32(wi) {
+        return
+      }
+      let prod = wi * AdaptInput.x[i]
+      if not is_finite_f32(prod) {
+        return
+      }
+      acc += prod
+      if not is_finite_f32(acc) {
+        return
+      }
+    }
+    let p = tanh(acc)
+    if not is_finite_f32(p) {
+      return
+    }
+    AdaptScratch.cand_logit[o] = acc
+    AdaptScratch.cand_pred[o] = p
+  }
+
+  // Pass 2: pure copy from scratch to AdaptOut (zero recomputation)
+  for o in 0..m {
+    AdaptOut.logit[o] = AdaptScratch.cand_logit[o]
+    AdaptOut.pred[o] = AdaptScratch.cand_pred[o]
+  }
+  AdaptScratch.last_ok[0] = u32(1)
+}
+
+pub action adapt_step() effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptWeights.len = u32(1)
+  AdaptInput.len = u32(1)
+  AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
+  AdaptScratch.len = u32(1)
+
+  AdaptScratch.last_ok[0] = u32(0)
+  let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
+  let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
+  let raw_gain = AdaptConfig.gain[0]
+  let raw_ridge = AdaptConfig.ridge[0]
+  let raw_dz = AdaptConfig.dz_clamp[0]
+  let raw_blr = AdaptConfig.bias_lr[0]
+  if not is_finite_f32(raw_gain) or not is_finite_f32(raw_ridge) or not is_finite_f32(raw_dz) or not is_finite_f32(raw_blr) {
+    return
+  }
+
+  let gain = clamp(raw_gain, 0.0, 2.0)
+  let ridge = max(raw_ridge, 0.0)
+  let dz_max = max(raw_dz, 0.05)
+  let b_lr = clamp(raw_blr, 0.0, 1.0)
+
+  let mut max_abs: f32 = 0.0
+  for i in 0..d {
+    let xi = AdaptInput.x[i]
+    if not is_finite_f32(xi) {
+      return
+    }
+    let ax = abs(xi)
+    if ax > max_abs {
+      max_abs = ax
+    }
+  }
+  for o in 0..m {
+    if not is_finite_f32(AdaptInput.goal[o]) or not is_finite_f32(AdaptWeights.b[o]) {
+      return
+    }
+    let row = o * 16
+    for i in 0..d {
+      if not is_finite_f32(AdaptWeights.w[row + i]) {
+        return
+      }
+    }
+  }
+
+  let scale: f32 = if max_abs > 1.0 {
+    max_abs
+  } else {
+    1.0
+  }
+  let inv_s: f32 = 1.0 / scale
+  let mut scaled_norm_sq: f32 = 0.0
+  for i in 0..d {
+    let u = AdaptInput.x[i] / scale
+    scaled_norm_sq += u * u
+  }
+  let inv_s_sq = inv_s * inv_s
+  let scaled_denom = max(scaled_norm_sq + (b_lr + ridge) * inv_s_sq, 0.0001 * inv_s_sq)
+  if not is_finite_f32(scaled_denom) or scaled_denom <= 0.0 {
+    return
+  }
+
+  // Pass 1: compute and stage ALL candidate weights, biases, logits, and preds into scratch
+  let mut mse_sum: f32 = 0.0
+  for o in 0..m {
+    let row = o * 16
+    let mut z0: f32 = AdaptWeights.b[o]
+    for i in 0..d {
+      let prod0 = AdaptWeights.w[row + i] * AdaptInput.x[i]
+      if not is_finite_f32(prod0) {
+        return
+      }
+      z0 += prod0
+      if not is_finite_f32(z0) {
+        return
+      }
+    }
+    let y0 = tanh(z0)
+    let g = clamp(AdaptInput.goal[o], -0.999, 0.999)
+    let err = g - y0
+    mse_sum += err * err
+    if not is_finite_f32(mse_sum) {
+      return
+    }
+
+    let z_target = atanh_clamped(g)
+    let dz = clamp(z_target - z0, -dz_max, dz_max)
+    let coeff = (gain * dz) / scaled_denom
+    let step_u = coeff * inv_s
+    let step_raw = step_u * inv_s
+    let b_cand = AdaptWeights.b[o] + step_raw * b_lr
+    if not is_finite_f32(dz) or not is_finite_f32(step_u) or not is_finite_f32(step_raw) or not is_finite_f32(b_cand) {
+      return
+    }
+
+    let mut z1_cand: f32 = b_cand
+    for i in 0..d {
+      let w_cand = AdaptWeights.w[row + i] + step_u * (AdaptInput.x[i] / scale)
+      if not is_finite_f32(w_cand) {
+        return
+      }
+      AdaptScratch.cand_w[row + i] = w_cand
+      let prod1 = w_cand * AdaptInput.x[i]
+      if not is_finite_f32(prod1) {
+        return
+      }
+      z1_cand += prod1
+      if not is_finite_f32(z1_cand) {
+        return
+      }
+    }
+    let pred1 = tanh(z1_cand)
+    if not is_finite_f32(pred1) {
+      return
+    }
+    AdaptScratch.cand_b[o] = b_cand
+    AdaptScratch.cand_dz[o] = dz
+    AdaptScratch.cand_step[o] = step_raw
+    AdaptScratch.cand_logit[o] = z1_cand
+    AdaptScratch.cand_pred[o] = pred1
+  }
+
+  let cand_mse = mse_sum / f32(m)
+  if not is_finite_f32(cand_mse) {
+    return
+  }
+
+  // Pass 2: pure copy commit from scratch (zero arithmetic recomputation)
+  for o in 0..m {
+    let row = o * 16
+    for i in 0..d {
+      AdaptWeights.w[row + i] = AdaptScratch.cand_w[row + i]
+    }
+    AdaptWeights.b[o] = AdaptScratch.cand_b[o]
+    AdaptOut.last_dz[o] = AdaptScratch.cand_dz[o]
+    AdaptOut.last_step[o] = AdaptScratch.cand_step[o]
+    AdaptOut.logit[o] = AdaptScratch.cand_logit[o]
+    AdaptOut.pred[o] = AdaptScratch.cand_pred[o]
+  }
+
+  let raw_norm_sq = (scale * scaled_norm_sq) * scale
+  AdaptStats.last_norm_sq[0] = if is_finite_f32(raw_norm_sq) {
+    raw_norm_sq
+  } else {
+    340282346638528859811704183484516925440.0
+  }
+  AdaptStats.last_mse[0] = cand_mse
+  AdaptStats.updates[0] += u32(1)
+  AdaptScratch.last_ok[0] = u32(1)
+}

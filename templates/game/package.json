@@ -14,10 +14,10 @@
   },
   "dependencies": {
     "@hull-lang/engine": "^0.4.1",
-    "@hull-lang/sdk": "^0.9.1"
+    "@hull-lang/sdk": "^0.12.0"
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.9.1",
+    "@hull-lang/vite": "^0.12.0",
     "@webgpu/types": "^0.1.60",
     "typescript": "^5.8.0",
     "vite": "^8.4.4"

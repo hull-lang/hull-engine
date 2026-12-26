@@ -59,7 +59,9 @@ export function createParticleStepBindGroup(
   const bindings =
     entryPoint === ENTRY_POINTS.step_particles_vec4
       ? ENTRY_BINDINGS.step_particles_vec4
-      : ENTRY_BINDINGS.step_particles;
+      : entryPoint === ENTRY_POINTS.step_particles_items
+        ? ENTRY_BINDINGS.step_particles_items
+        : ENTRY_BINDINGS.step_particles;
   return createShaderBindGroup(
     device,
     pipeline,
