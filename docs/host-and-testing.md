@@ -51,12 +51,12 @@ Key methods: `snapshot()`, `snapshotInto(dst)`, `restore(snap, fromLayout?)`, `f
 - **`saveCapture(envelope, { endpoint?, prefix? })`**: Posts to dev middleware, falls back to browser download, or returns `{ ok: false, channel: "none" }` in headless runtimes without silently faking success.
 
 ### `core/host/fact_graph.ts` & `core/fact_graph.hull`
-- **`createFactGraphHost(program)`**: Zero-forgetting SoA CSR fact-graph controller (`2048` atom slots, `8192` directed CSR edges) with `O(1)` surgical tombstones (`tombstoneAtom`, `tombstoneDoc`), versioned supersede (`supersedeAtom`), live-only exact 64-bit symbol lookup (`lookupExact`, `hashSymbol64`), and inverse-degree IDF-weighted multi-hop Personalized PageRank (`runPpr`) masking both tombstoned sources and destinations (`0%` stale leakage).
+- **`createFactGraphHost(program, { initialize? })`**: Zero-forgetting SoA CSR fact-graph controller (`2048` atom slots, `8192` weighted CSR edges) with atomic capacity-checked `supersedeAtom`/`setEdges`, `O(1)` `tombstoneAtom`, `O(numAtoms)` `tombstoneDoc`, live-only exact 64-bit symbol lookup (`lookupExact`, `hashSymbol64`), and probability-conserving IDF-weighted multi-hop Personalized PageRank (`runPpr`) computed over the live induced subgraph (`0%` stale leakage).
 
 ### `core/host/bench.ts`
-- **`measureParity(actual, reference)`**: Elementwise numerical parity report (`count`, `finiteCount`, `nonFiniteCount`, `allFinite`, `maxAbsErr`, `rmsErr`, `meanAbsErr`) failing closed (`Infinity`) on any NaN/Inf.
-- **`runInterleavedAB({ baseline, candidate, warmup?, iterations?, control?, maxControlDriftPct? })`**: Alternating back-to-back micro-bench reporting `baselineMs`, `candidateMs`, `speedup`, `median`, `min`, `p95`, and untouched-control drift rejection (`controlValid`, default ceiling `1.5%`).
-- **`parseWgslCostReport(jsonText, budget?)`**: Typed parser for Hull `0.12.0+` `hull check --wgsl --json` output (`compute_costs[].peak_line`, `peak_live_vars`, `peak_live_scalars`, `frag_costs`, `diagnostics`) enforcing optional `maxLiveScalars` and `maxUnconditionalTaps` budgets.
+- **`measureParity(actual, reference)`**: Overflow/underflow-safe max-scaled numerical parity report (`count`, `finiteCount`, `nonFiniteCount`, `allFinite`, `maxAbsErr`, `rmsErr`, `meanAbsErr`) failing closed (`Infinity`) on any NaN/Inf.
+- **`runInterleavedAB({ baseline, candidate, warmup?, iterations?, control?, maxControlDriftPct? })`**: Alternating back-to-back micro-bench reporting `baselineMs`, `candidateMs`, `speedup`, `median`, `min`, `p95`, untouched-control drift rejection (`controlValid`, default ceiling `1.5%`), and coarse/unresolved clock rejection.
+- **`parseWgslCostReport(jsonText, budget?)`**: Fail-closed typed parser for Hull `0.12.0+` `hull check --wgsl --json` output (`compute_costs[].peak_line`, `peak_live_vars`, `peak_live_scalars`, `frag_costs`, `diagnostics`) enforcing optional `maxLiveScalars` and `maxUnconditionalTaps` budgets.
 
 ## Terminal Glass-Box CLI (`core/host/inspect.ts`)
 

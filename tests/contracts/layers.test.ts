@@ -155,6 +155,7 @@ describe("Repository invariants & package provenance", () => {
         "dist/types/core/host/slab_codec.d.ts",
         "dist/types/core/host/slab_tune.d.ts",
         "dist/types/core/host/fact_graph.d.ts",
+        "dist/types/core/host/fact_graph_codec.d.ts",
         "dist/types/core/host/bench.d.ts",
         "dist/types/parts/atmosphere/sky.d.ts",
         "dist/types/parts/water/ocean.d.ts",

@@ -1,10 +1,30 @@
-// Typed TypeScript host helper for `core/fact_graph.hull`
-// (Deterministic Zero-Forgetting SoA CSR Fact-Graph with O(1) tombstones & IDF-weighted PPR).
+// Typed TypeScript host controller for `core/fact_graph.hull`
+// (Deterministic Zero-Forgetting SoA CSR Fact-Graph with atomic mutations & probability-conserving PPR).
 
-export const FACT_GRAPH_MAX_ATOMS = 2048;
-export const FACT_GRAPH_MAX_EDGES = 8192;
+import {
+  assertAtomIdx,
+  assertPositiveFiniteF32,
+  assertU32,
+  buildValidatedCsr,
+  FACT_GRAPH_MAX_ATOMS,
+  FACT_GRAPH_MAX_EDGES,
+  FACT_GRAPH_MAX_U32,
+  hashSymbol64,
+  makeAbortError,
+  resolveAtomHash,
+  validateExplicitSymHash,
+  wrapFetchWithAbort,
+  type FactEdgeInput,
+  type SymbolHash64,
+} from "./fact_graph_codec.ts";
 
-export type SymbolHash64 = readonly [number, number];
+export {
+  FACT_GRAPH_MAX_ATOMS,
+  FACT_GRAPH_MAX_EDGES,
+  hashSymbol64,
+  type FactEdgeInput,
+  type SymbolHash64,
+};
 
 export interface FactGraphProgramLike {
   readonly tables: {
@@ -26,9 +46,12 @@ export interface FactGraphProgramLike {
     readonly FactEdges: {
       readonly row_off: Uint32Array;
       readonly col_dst: Uint32Array;
+      readonly edge_weight: Float32Array;
     };
     readonly FactPprWork: {
       readonly seed_score: Float32Array;
+      readonly seed_norm: Float32Array;
+      readonly out_weight_sum: Float32Array;
       readonly prob_cur: Float32Array;
       readonly prob_next: Float32Array;
       readonly query_out: Float32Array;
@@ -51,11 +74,6 @@ export interface FactAtomInput {
   readonly symbol?: string;
   readonly symHash?: SymbolHash64;
   readonly version?: number;
-}
-
-export interface FactEdgeInput {
-  readonly src: number;
-  readonly dst: number;
 }
 
 export interface FactPprSeed {
@@ -84,11 +102,19 @@ export interface FactGraphStats {
   readonly pprSteps: number;
 }
 
+export interface FactGraphHostOptions {
+  /** When `false`, attaches to an existing/forked slab without calling `reset_graph()`. Default: `true`. */
+  readonly initialize?: boolean;
+}
+
 export interface FactGraphHost {
   readonly program: FactGraphProgramLike;
   reset(): void;
   insertAtom(spec: FactAtomInput): number;
-  supersedeAtom(oldAtomIdx: number, nextSpec: Omit<FactAtomInput, "version"> & { readonly version?: number }): number;
+  supersedeAtom(
+    oldAtomIdx: number,
+    nextSpec: Omit<FactAtomInput, "version"> & { readonly version?: number },
+  ): number;
   tombstoneAtom(atomIdx: number): void;
   tombstoneDoc(docId: number): void;
   setEdges(edges: readonly FactEdgeInput[], opts?: { readonly undirected?: boolean }): number;
@@ -98,75 +124,76 @@ export interface FactGraphHost {
   dispose(): void;
 }
 
-/** Deterministic 64-bit FNV-1a / Murmur-mixed symbol hash pair (never returns [0, 0]). */
-export function hashSymbol64(symbol: string): SymbolHash64 {
-  let h0 = 0x811c9dc5 >>> 0;
-  let h1 = 0x9e3779b9 >>> 0;
-  for (let i = 0; i < symbol.length; i++) {
-    const ch = symbol.charCodeAt(i);
-    h0 = Math.imul(h0 ^ ch, 0x01000193) >>> 0;
-    h1 = Math.imul(h1 ^ (ch + ((i + 1) * 131)), 0x85ebca6b) >>> 0;
-  }
-  h0 ^= h0 >>> 16;
-  h0 = Math.imul(h0, 0x7feb352d) >>> 0;
-  h0 ^= h0 >>> 15;
-  h1 ^= h1 >>> 16;
-  h1 = Math.imul(h1, 0x846ca68b) >>> 0;
-  h1 ^= h1 >>> 15;
-  if (h0 === 0 && h1 === 0) {
-    return [1, 1];
-  }
-  return [h0 >>> 0, h1 >>> 0];
-}
-
-function resolveHash(spec: { readonly symbol?: string; readonly symHash?: SymbolHash64 }): SymbolHash64 {
-  if (spec.symHash !== undefined) {
-    return [spec.symHash[0] >>> 0, spec.symHash[1] >>> 0];
-  }
-  if (spec.symbol !== undefined && spec.symbol.length > 0) {
-    return hashSymbol64(spec.symbol);
-  }
-  return [0, 0];
-}
-
-function assertAtomIdx(idx: number, numAtoms: number, label: string): void {
-  if (!Number.isInteger(idx) || idx < 0 || idx >= numAtoms) {
-    throw new RangeError(`${label} out of range [0, ${numAtoms}) (got ${idx})`);
-  }
-}
-
-/** Instantiates the compiled `core/fact_graph.hull` Wasm program via `@hull-lang/vite`. */
+/** Instantiates the compiled `core/fact_graph.hull` Wasm program with full `AbortSignal` cleanup. */
 export async function loadFactGraphProgram(
   signal?: AbortSignal,
 ): Promise<FactGraphProgramLike> {
+  if (signal?.aborted) throw makeAbortError("Aborted while loading fact_graph Wasm module");
   const mod = await import("../fact_graph.hull?wasm");
-  if (signal?.aborted) throw new Error("Aborted while loading fact_graph Wasm module");
-  return typeof mod.wasmUrl === "string" && mod.wasmUrl.length > 0
-    ? await mod.createProgramStreaming(mod.wasmUrl)
-    : mod.createProgram();
+  if (signal?.aborted) throw makeAbortError("Aborted while loading fact_graph Wasm module");
+  const prog =
+    typeof mod.wasmUrl === "string" && mod.wasmUrl.length > 0
+      ? await mod.createProgramStreaming(
+          mod.wasmUrl,
+          signal ? { fetch: wrapFetchWithAbort(signal) } : undefined,
+        )
+      : mod.createProgram();
+  if (signal?.aborted) {
+    prog.dispose?.();
+    throw makeAbortError("Aborted while loading fact_graph Wasm module");
+  }
+  return prog;
 }
 
 /** Typed host controller over a compiled `core/fact_graph.hull` SoA CSR slab. */
-export function createFactGraphHost(program: FactGraphProgramLike): FactGraphHost {
+export function createFactGraphHost(
+  program: FactGraphProgramLike,
+  options?: FactGraphHostOptions,
+): FactGraphHost {
   const meta = program.tables.FactGraphMeta;
   const atoms = program.tables.FactAtoms;
   const edgesTbl = program.tables.FactEdges;
   const work = program.tables.FactPprWork;
 
-  program.actions.reset_graph();
+  if (options?.initialize !== false) {
+    program.actions.reset_graph();
+  }
 
-  const insertAtom = (spec: FactAtomInput): number => {
+  const validateAtomSpec = (
+    spec: FactAtomInput,
+    fallbackHash?: SymbolHash64,
+  ): {
+    readonly idx: number;
+    readonly docId: number;
+    readonly atomType: number;
+    readonly version: number;
+    readonly hash: SymbolHash64;
+  } => {
     const idx = meta.num_atoms[0] ?? 0;
     if (idx >= FACT_GRAPH_MAX_ATOMS) {
       throw new RangeError(`FactGraph atom capacity exceeded (max ${FACT_GRAPH_MAX_ATOMS})`);
     }
-    const [h0, h1] = resolveHash(spec);
+    const docId = assertU32(spec.docId, "docId");
+    const atomType = assertU32(spec.atomType ?? 0, "atomType");
+    const version = assertU32(spec.version ?? 1, "version");
+    const hash = resolveAtomHash(spec, fallbackHash);
+    return { idx, docId, atomType, version, hash };
+  };
+
+  const commitAtom = (validated: {
+    readonly idx: number;
+    readonly docId: number;
+    readonly atomType: number;
+    readonly version: number;
+    readonly hash: SymbolHash64;
+  }): number => {
+    const { idx, docId, atomType, version, hash } = validated;
     atoms.alive[idx] = 1;
-    atoms.doc_id[idx] = spec.docId >>> 0;
-    atoms.atom_type[idx] = (spec.atomType ?? 0) >>> 0;
-    atoms.sym_hash0[idx] = h0;
-    atoms.sym_hash1[idx] = h1;
-    atoms.version[idx] = (spec.version ?? 1) >>> 0;
+    atoms.doc_id[idx] = docId;
+    atoms.atom_type[idx] = atomType;
+    atoms.sym_hash0[idx] = hash[0];
+    atoms.sym_hash1[idx] = hash[1];
+    atoms.version[idx] = version;
     atoms.inv_sqrt_deg[idx] = 0;
     meta.num_atoms[0] = idx + 1;
     meta.alive_count[0] = (meta.alive_count[0] ?? 0) + 1;
@@ -178,95 +205,90 @@ export function createFactGraphHost(program: FactGraphProgramLike): FactGraphHos
     reset(): void {
       program.actions.reset_graph();
     },
-    insertAtom,
+    insertAtom(spec: FactAtomInput): number {
+      return commitAtom(validateAtomSpec(spec));
+    },
     supersedeAtom(oldAtomIdx, nextSpec): number {
       const n = meta.num_atoms[0] ?? 0;
-      assertAtomIdx(oldAtomIdx, n, "oldAtomIdx");
-      const oldVer = atoms.version[oldAtomIdx] ?? 0;
+      const oldIdx = assertAtomIdx(oldAtomIdx, n, "oldAtomIdx");
+      const oldVer = atoms.version[oldIdx] ?? 0;
+      if (nextSpec.version === undefined && oldVer >= FACT_GRAPH_MAX_U32) {
+        throw new RangeError(`Cannot auto-increment version past u32 max (${FACT_GRAPH_MAX_U32})`);
+      }
       const fallbackHash: SymbolHash64 = [
-        atoms.sym_hash0[oldAtomIdx] ?? 0,
-        atoms.sym_hash1[oldAtomIdx] ?? 0,
+        atoms.sym_hash0[oldIdx] ?? 0,
+        atoms.sym_hash1[oldIdx] ?? 0,
       ];
-      program.actions.tombstone_atom(oldAtomIdx);
-      const spec: FactAtomInput = {
+      const nextAtomSpec: FactAtomInput = {
         docId: nextSpec.docId,
         version: nextSpec.version ?? oldVer + 1,
         ...(nextSpec.atomType !== undefined ? { atomType: nextSpec.atomType } : {}),
-        ...(nextSpec.symbol !== undefined
-          ? { symbol: nextSpec.symbol }
-          : { symHash: nextSpec.symHash ?? fallbackHash }),
+        ...(nextSpec.symbol !== undefined ? { symbol: nextSpec.symbol } : {}),
+        ...(nextSpec.symHash !== undefined ? { symHash: nextSpec.symHash } : {}),
       };
-      return insertAtom(spec);
+      // Atomic preflight: validate capacity, version, docId, and symbol BEFORE tombstoning old atom
+      const validated = validateAtomSpec(nextAtomSpec, fallbackHash);
+      program.actions.tombstone_atom(oldIdx);
+      return commitAtom(validated);
     },
     tombstoneAtom(atomIdx: number): void {
       const n = meta.num_atoms[0] ?? 0;
-      assertAtomIdx(atomIdx, n, "atomIdx");
-      program.actions.tombstone_atom(atomIdx);
+      program.actions.tombstone_atom(assertAtomIdx(atomIdx, n, "atomIdx"));
     },
     tombstoneDoc(docId: number): void {
-      program.actions.tombstone_doc(docId >>> 0);
+      program.actions.tombstone_doc(assertU32(docId, "docId"));
     },
     setEdges(edges: readonly FactEdgeInput[], opts?: { readonly undirected?: boolean }): number {
       const n = meta.num_atoms[0] ?? 0;
-      const undirected = opts?.undirected ?? false;
-      const buckets: number[][] = Array.from({ length: n }, () => []);
-      for (const edge of edges) {
-        assertAtomIdx(edge.src, n, "edge.src");
-        assertAtomIdx(edge.dst, n, "edge.dst");
-        buckets[edge.src]?.push(edge.dst);
-        if (undirected && edge.src !== edge.dst) {
-          buckets[edge.dst]?.push(edge.src);
-        }
+      const csr = buildValidatedCsr(n, edges, opts?.undirected ?? false);
+      edgesTbl.row_off.set(csr.rowOff);
+      edgesTbl.col_dst.set(csr.colDst, 0);
+      edgesTbl.edge_weight.set(csr.edgeWeight, 0);
+      for (let i = csr.totalEdges; i < FACT_GRAPH_MAX_EDGES; i++) {
+        edgesTbl.col_dst[i] = 0;
+        edgesTbl.edge_weight[i] = 0;
       }
-
-      let cursor = 0;
-      const outDeg = new Uint32Array(n);
-      const inDeg = new Uint32Array(n);
-      for (let i = 0; i < n; i++) {
-        const list = buckets[i] ?? [];
-        list.sort((a, b) => a - b);
-        edgesTbl.row_off[i] = cursor;
-        let deg = 0;
-        let prev = -1;
-        for (const dst of list) {
-          if (dst === prev) continue;
-          prev = dst;
-          if (cursor >= FACT_GRAPH_MAX_EDGES) {
-            throw new RangeError(`FactGraph edge capacity exceeded (max ${FACT_GRAPH_MAX_EDGES})`);
-          }
-          edgesTbl.col_dst[cursor] = dst;
-          cursor += 1;
-          deg += 1;
-          inDeg[dst] = (inDeg[dst] ?? 0) + 1;
-        }
-        outDeg[i] = deg;
-      }
-      for (let i = 0; i < n; i++) {
-        const effDeg = undirected ? (outDeg[i] ?? 0) : (outDeg[i] ?? 0) + (inDeg[i] ?? 0);
-        atoms.inv_sqrt_deg[i] = effDeg > 0 ? Math.fround(1 / Math.sqrt(effDeg)) : 0;
-      }
-      for (let i = n; i <= FACT_GRAPH_MAX_ATOMS; i++) {
-        edgesTbl.row_off[i] = cursor;
-      }
-      meta.num_edges[0] = cursor;
-      return cursor;
+      meta.num_edges[0] = csr.totalEdges;
+      return csr.totalEdges;
     },
     lookupExact(symbolOrHash: string | SymbolHash64): number {
-      const [h0, h1] = typeof symbolOrHash === "string" ? hashSymbol64(symbolOrHash) : symbolOrHash;
-      return program.actions.lookup_exact(h0 >>> 0, h1 >>> 0);
+      const [h0, h1] =
+        typeof symbolOrHash === "string"
+          ? hashSymbol64(symbolOrHash)
+          : validateExplicitSymHash(symbolOrHash);
+      return program.actions.lookup_exact(h0, h1);
     },
     runPpr(seeds: readonly FactPprSeed[], opts?: FactPprOptions): readonly FactPprHit[] {
       const n = meta.num_atoms[0] ?? 0;
-      for (let i = 0; i < n; i++) {
-        work.seed_score[i] = 0;
-      }
-      for (const seed of seeds) {
-        if (seed.atomIdx >= 0 && seed.atomIdx < n && Number.isFinite(seed.score)) {
-          work.seed_score[seed.atomIdx] = seed.score;
-        }
-      }
       const alpha = opts?.alpha ?? 0.85;
       const steps = opts?.steps ?? 5;
+      const topK = opts?.topK;
+
+      if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
+        throw new RangeError(`alpha must be finite in (0, 1) (got ${alpha})`);
+      }
+      if (!Number.isInteger(steps) || steps < 1 || steps > 64) {
+        throw new RangeError(`steps must be an integer in [1, 64] (got ${steps})`);
+      }
+      if (topK !== undefined && (!Number.isInteger(topK) || topK < 0)) {
+        throw new RangeError(`topK must be an integer >= 0 (got ${topK})`);
+      }
+
+      const validatedSeeds: { readonly atomIdx: number; readonly score: number }[] = [];
+      for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i];
+        if (!s) continue;
+        validatedSeeds.push({
+          atomIdx: assertAtomIdx(s.atomIdx, n, `seeds[${i}].atomIdx`),
+          score: assertPositiveFiniteF32(s.score, `seeds[${i}].score`),
+        });
+      }
+
+      for (let i = 0; i < n; i++) work.seed_score[i] = 0;
+      for (const s of validatedSeeds) {
+        work.seed_score[s.atomIdx] = (work.seed_score[s.atomIdx] ?? 0) + s.score;
+      }
+
       program.actions.run_ppr(alpha, steps);
 
       const hits: FactPprHit[] = [];
@@ -283,8 +305,7 @@ export function createFactGraphHost(program: FactGraphProgramLike): FactGraphHos
         }
       }
       hits.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.atomIdx - b.atomIdx));
-      const topK = opts?.topK;
-      return topK !== undefined && topK >= 0 ? hits.slice(0, topK) : hits;
+      return topK !== undefined ? hits.slice(0, topK) : hits;
     },
     stats(): FactGraphStats {
       return {
@@ -295,9 +316,7 @@ export function createFactGraphHost(program: FactGraphProgramLike): FactGraphHos
       };
     },
     dispose(): void {
-      if (program.dispose) {
-        program.dispose();
-      }
+      if (program.dispose) program.dispose();
     },
   };
 }

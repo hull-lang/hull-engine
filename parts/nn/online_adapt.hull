@@ -1,6 +1,6 @@
 // Pure Hull Damped Logit-Space Kaczmarz / Gauss-Newton Online Adaptation Head (up to 16 -> 4).
 // Uses native Hull 0.12.0 `tanh()` and exact `atanh(g) = 0.5 * log((1 + g) / (1 - g))`
-// with configurable (gain, ridge, dz_clamp, bias_lr) damping to prevent forgetting spikes.
+// with scale-invariant norm handling, nonfinite guards, and shared config clamping.
 
 @budget(hull_kb: 16, tables: 5)
 
@@ -37,11 +37,33 @@ hull AdaptStats[1] {
 }
 
 @shared
+fn is_finite_f32(v: f32) -> bool {
+  return (v - v) == 0.0
+}
+
+@shared
 fn atanh_clamped(y: f32) -> f32 {
   let g = clamp(y, -0.999, 0.999)
   let num = max(1.0 + g, 0.001)
   let den = max(1.0 - g, 0.001)
   return 0.5 * log(num / den)
+}
+
+pub action adapt_configure(
+  in_dim: u32,
+  out_dim: u32,
+  gain: f32,
+  ridge: f32,
+  dz_clamp: f32,
+  bias_lr: f32,
+) effects pure {
+  AdaptConfig.len = u32(1)
+  AdaptConfig.in_dim[0] = clamp(in_dim, u32(1), u32(16))
+  AdaptConfig.out_dim[0] = clamp(out_dim, u32(1), u32(4))
+  AdaptConfig.gain[0] = clamp(gain, 0.0, 2.0)
+  AdaptConfig.ridge[0] = max(ridge, 0.0)
+  AdaptConfig.dz_clamp[0] = max(dz_clamp, 0.05)
+  AdaptConfig.bias_lr[0] = clamp(bias_lr, 0.0, 1.0)
 }
 
 pub action adapt_init(
@@ -133,21 +155,90 @@ pub action adapt_step() effects pure {
 
   let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
   let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
-  let gain = clamp(AdaptConfig.gain[0], 0.0, 2.0)
-  let ridge = max(AdaptConfig.ridge[0], 0.0)
-  let dz_max = max(AdaptConfig.dz_clamp[0], 0.05)
-  let b_lr = clamp(AdaptConfig.bias_lr[0], 0.0, 1.0)
+  let raw_gain = AdaptConfig.gain[0]
+  let raw_ridge = AdaptConfig.ridge[0]
+  let raw_dz = AdaptConfig.dz_clamp[0]
+  let raw_blr = AdaptConfig.bias_lr[0]
+  if not is_finite_f32(raw_gain) or not is_finite_f32(raw_ridge) or not is_finite_f32(raw_dz) or not is_finite_f32(raw_blr) {
+    return
+  }
 
-  let mut norm_sq: f32 = 0.0
+  let gain = clamp(raw_gain, 0.0, 2.0)
+  let ridge = max(raw_ridge, 0.0)
+  let dz_max = max(raw_dz, 0.05)
+  let b_lr = clamp(raw_blr, 0.0, 1.0)
+
+  // Preflight: reject any nonfinite feature, goal, or weight before mutating slab
+  let mut max_abs: f32 = 0.0
   for i in 0..d {
     let xi = AdaptInput.x[i]
-    norm_sq += xi * xi
+    if not is_finite_f32(xi) {
+      return
+    }
+    let ax = abs(xi)
+    if ax > max_abs {
+      max_abs = ax
+    }
   }
-  AdaptStats.last_norm_sq[0] = norm_sq
+  for o in 0..m {
+    if not is_finite_f32(AdaptInput.goal[o]) or not is_finite_f32(AdaptWeights.b[o]) {
+      return
+    }
+    let row = o * 16
+    for i in 0..d {
+      if not is_finite_f32(AdaptWeights.w[row + i]) {
+        return
+      }
+    }
+  }
 
-  let denom = max(norm_sq + b_lr + ridge, 0.0001)
+  // Scale-safe norm^2 calculation: avoids f32 overflow on large finite features (e.g. 1e20)
+  let scale: f32 = if max_abs > 1.0 {
+    max_abs
+  } else {
+    1.0
+  }
+  let inv_s: f32 = 1.0 / scale
+  let mut scaled_norm_sq: f32 = 0.0
+  for i in 0..d {
+    let u = AdaptInput.x[i] * inv_s
+    scaled_norm_sq += u * u
+  }
+  let inv_s_sq = inv_s * inv_s
+  let scaled_denom = max(scaled_norm_sq + (b_lr + ridge) * inv_s_sq, 0.0001 * inv_s_sq)
+  if not is_finite_f32(scaled_denom) or scaled_denom <= 0.0 {
+    return
+  }
+
+  // Pass 1: verify all pre-update logits and candidate weight updates remain finite
+  for o in 0..m {
+    let row = o * 16
+    let mut z0: f32 = AdaptWeights.b[o]
+    for i in 0..d {
+      z0 += AdaptWeights.w[row + i] * AdaptInput.x[i]
+    }
+    if not is_finite_f32(z0) {
+      return
+    }
+    let g = clamp(AdaptInput.goal[o], -0.999, 0.999)
+    let z_target = atanh_clamped(g)
+    let dz = clamp(z_target - z0, -dz_max, dz_max)
+    let coeff = (gain * dz) / scaled_denom
+    let step_u = coeff * inv_s
+    let db = step_u * inv_s * b_lr
+    if not is_finite_f32(dz) or not is_finite_f32(step_u) or not is_finite_f32(AdaptWeights.b[o] + db) {
+      return
+    }
+    for i in 0..d {
+      let dw = step_u * (AdaptInput.x[i] * inv_s)
+      if not is_finite_f32(AdaptWeights.w[row + i] + dw) {
+        return
+      }
+    }
+  }
+
+  // Pass 2: commit atomic updates
   let mut mse_sum: f32 = 0.0
-
   for o in 0..m {
     let row = o * 16
     let mut z0: f32 = AdaptWeights.b[o]
@@ -161,14 +252,16 @@ pub action adapt_step() effects pure {
 
     let z_target = atanh_clamped(g)
     let dz = clamp(z_target - z0, -dz_max, dz_max)
-    let step = (gain * dz) / denom
+    let coeff = (gain * dz) / scaled_denom
+    let step_u = coeff * inv_s
+    let step_raw = step_u * inv_s
     AdaptOut.last_dz[o] = dz
-    AdaptOut.last_step[o] = step
+    AdaptOut.last_step[o] = step_raw
 
     for i in 0..d {
-      AdaptWeights.w[row + i] += step * AdaptInput.x[i]
+      AdaptWeights.w[row + i] += step_u * (AdaptInput.x[i] * inv_s)
     }
-    AdaptWeights.b[o] += step * b_lr
+    AdaptWeights.b[o] += step_raw * b_lr
 
     let mut z1: f32 = AdaptWeights.b[o]
     for i in 0..d {
@@ -178,6 +271,12 @@ pub action adapt_step() effects pure {
     AdaptOut.pred[o] = tanh(z1)
   }
 
+  let raw_norm_sq = (scale * scaled_norm_sq) * scale
+  AdaptStats.last_norm_sq[0] = if is_finite_f32(raw_norm_sq) {
+    raw_norm_sq
+  } else {
+    340282346638528859811704183484516925440.0
+  }
   AdaptStats.last_mse[0] = mse_sum / f32(m)
   AdaptStats.updates[0] += u32(1)
 }

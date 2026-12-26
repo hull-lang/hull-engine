@@ -1,4 +1,4 @@
-// Typed TypeScript host wrapper and Pareto-verified defaults for `parts/nn/online_adapt.hull`
+// Typed TypeScript host wrapper and damped defaults for `parts/nn/online_adapt.hull`
 // (Damped Logit-Space Kaczmarz / Gauss-Newton online adaptation head, up to 16 -> 4).
 
 export const ADAPT_MAX_IN_DIM = 16;
@@ -14,10 +14,15 @@ export interface OnlineAdaptConfig {
   readonly biasLr: number;
 }
 
+export interface OnlineAdaptInitOptions extends Partial<OnlineAdaptConfig> {
+  /** When `false`, attaches to an existing/forked slab without calling `adapt_init()`. Default: `true`. */
+  readonly initialize?: boolean;
+}
+
 /**
- * Pareto-verified default hyperparameters from multi-regime linear + saturated sign-reversal
- * sweeps against compiled `online_adapt.hull` Wasm (>70% 1-shot RMSE cut, 100% saturated
- * sign-reversal recovery, <0.25 held-out forgetting RMSE vs 0.75 undamped spike).
+ * Empirically tuned default hyperparameters verified against compiled `online_adapt.hull` Wasm
+ * to pass all three multi-regime thresholds (>50% 1-shot RMSE cut, 100% saturated sign-reversal
+ * recovery, and <0.25 held-out forgetting RMSE vs 0.75 undamped spike).
  */
 export const DEFAULT_ONLINE_ADAPT_CONFIG: OnlineAdaptConfig = {
   inDim: ADAPT_MAX_IN_DIM,
@@ -60,6 +65,14 @@ export interface OnlineAdaptProgramLike {
     };
   };
   readonly actions: {
+    readonly adapt_configure: (
+      inDim: number,
+      outDim: number,
+      gain: number,
+      ridge: number,
+      dzClamp: number,
+      biasLr: number,
+    ) => void;
     readonly adapt_init: (
       inDim: number,
       outDim: number,
@@ -93,38 +106,74 @@ export interface OnlineAdaptRunner {
   dispose(): void;
 }
 
-function clampDim(value: number, max: number, label: string): number {
+function assertDim(value: number, max: number, label: string): number {
   if (!Number.isInteger(value) || value < 1 || value > max) {
     throw new RangeError(`${label} must be an integer in [1, ${max}] (got ${value})`);
   }
   return value;
 }
 
-function assertFinite(value: number, label: string): number {
-  if (!Number.isFinite(value)) {
-    throw new RangeError(`${label} must be finite (got ${value})`);
+function assertFiniteF32(value: number, label: string): number {
+  const f = Math.fround(value);
+  if (!Number.isFinite(value) || !Number.isFinite(f)) {
+    throw new RangeError(`${label} must be a finite float32 (got ${value})`);
   }
-  return value;
+  return f;
 }
 
-/** Instantiates the compiled `parts/nn/online_adapt.hull` Wasm program via `@hull-lang/vite`. */
+function clampDimRead(raw: number, max: number): number {
+  const n = Math.trunc(raw);
+  return n < 1 ? 1 : n > max ? max : n;
+}
+
+function validateConfig(base: OnlineAdaptConfig, overrides?: Partial<OnlineAdaptConfig>): OnlineAdaptConfig {
+  const inDim = assertDim(overrides?.inDim ?? base.inDim, ADAPT_MAX_IN_DIM, "inDim");
+  const outDim = assertDim(overrides?.outDim ?? base.outDim, ADAPT_MAX_OUT_DIM, "outDim");
+  const gain = Math.min(2.0, Math.max(0.0, assertFiniteF32(overrides?.gain ?? base.gain, "gain")));
+  const ridge = Math.max(0.0, assertFiniteF32(overrides?.ridge ?? base.ridge, "ridge"));
+  const dzClamp = Math.max(0.05, assertFiniteF32(overrides?.dzClamp ?? base.dzClamp, "dzClamp"));
+  const biasLr = Math.min(1.0, Math.max(0.0, assertFiniteF32(overrides?.biasLr ?? base.biasLr, "biasLr")));
+  return { inDim, outDim, gain, ridge, dzClamp, biasLr };
+}
+
+function makeAbortError(msg: string): Error {
+  return new DOMException(msg, "AbortError");
+}
+
+function wrapFetchWithAbort(signal: AbortSignal): typeof fetch {
+  const wrapped = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    fetch(input, { ...init, signal });
+  return Object.assign(wrapped, fetch);
+}
+
+/** Instantiates the compiled `parts/nn/online_adapt.hull` Wasm program with `AbortSignal` cleanup. */
 export async function loadOnlineAdaptProgram(
   signal?: AbortSignal,
 ): Promise<OnlineAdaptProgramLike> {
+  if (signal?.aborted) throw makeAbortError("Aborted while loading online_adapt Wasm module");
   const mod = await import("./online_adapt.hull?wasm");
-  if (signal?.aborted) throw new Error("Aborted while loading online_adapt Wasm module");
-  return typeof mod.wasmUrl === "string" && mod.wasmUrl.length > 0
-    ? await mod.createProgramStreaming(mod.wasmUrl)
-    : mod.createProgram();
+  if (signal?.aborted) throw makeAbortError("Aborted while loading online_adapt Wasm module");
+  const prog =
+    typeof mod.wasmUrl === "string" && mod.wasmUrl.length > 0
+      ? await mod.createProgramStreaming(
+          mod.wasmUrl,
+          signal ? { fetch: wrapFetchWithAbort(signal) } : undefined,
+        )
+      : mod.createProgram();
+  if (signal?.aborted) {
+    prog.dispose?.();
+    throw makeAbortError("Aborted while loading online_adapt Wasm module");
+  }
+  return prog;
 }
 
 /**
- * Zero-alloc runner wrapping a compiled `online_adapt.hull` Wasm program.
- * Initializes with Pareto-verified damped defaults unless overridden.
+ * Typed host wrapper over a compiled `online_adapt.hull` Wasm program.
+ * Reads configuration directly from the authoritative slab so snapshot/restore stays in sync.
  */
 export function createOnlineAdaptRunner(
   program: OnlineAdaptProgramLike,
-  initialConfig?: Partial<OnlineAdaptConfig>,
+  initialConfig?: OnlineAdaptInitOptions,
 ): OnlineAdaptRunner {
   const cfgTbl = program.tables.AdaptConfig;
   const wTbl = program.tables.AdaptWeights;
@@ -132,78 +181,68 @@ export function createOnlineAdaptRunner(
   const outTbl = program.tables.AdaptOut;
   const statsTbl = program.tables.AdaptStats;
 
-  let current: OnlineAdaptConfig = {
-    inDim: clampDim(initialConfig?.inDim ?? DEFAULT_ONLINE_ADAPT_CONFIG.inDim, ADAPT_MAX_IN_DIM, "inDim"),
-    outDim: clampDim(initialConfig?.outDim ?? DEFAULT_ONLINE_ADAPT_CONFIG.outDim, ADAPT_MAX_OUT_DIM, "outDim"),
-    gain: assertFinite(initialConfig?.gain ?? DEFAULT_ONLINE_ADAPT_CONFIG.gain, "gain"),
-    ridge: assertFinite(initialConfig?.ridge ?? DEFAULT_ONLINE_ADAPT_CONFIG.ridge, "ridge"),
-    dzClamp: assertFinite(initialConfig?.dzClamp ?? DEFAULT_ONLINE_ADAPT_CONFIG.dzClamp, "dzClamp"),
-    biasLr: assertFinite(initialConfig?.biasLr ?? DEFAULT_ONLINE_ADAPT_CONFIG.biasLr, "biasLr"),
+  const readConfig = (): OnlineAdaptConfig => ({
+    inDim: clampDimRead(cfgTbl.in_dim[0] ?? ADAPT_MAX_IN_DIM, ADAPT_MAX_IN_DIM),
+    outDim: clampDimRead(cfgTbl.out_dim[0] ?? ADAPT_MAX_OUT_DIM, ADAPT_MAX_OUT_DIM),
+    gain: cfgTbl.gain[0] ?? DEFAULT_ONLINE_ADAPT_CONFIG.gain,
+    ridge: cfgTbl.ridge[0] ?? DEFAULT_ONLINE_ADAPT_CONFIG.ridge,
+    dzClamp: cfgTbl.dz_clamp[0] ?? DEFAULT_ONLINE_ADAPT_CONFIG.dzClamp,
+    biasLr: cfgTbl.bias_lr[0] ?? DEFAULT_ONLINE_ADAPT_CONFIG.biasLr,
+  });
+
+  if (initialConfig?.initialize !== false) {
+    const cfg = validateConfig(DEFAULT_ONLINE_ADAPT_CONFIG, initialConfig);
+    program.actions.adapt_init(cfg.inDim, cfg.outDim, cfg.gain, cfg.ridge, cfg.dzClamp, cfg.biasLr);
+  }
+
+  const preflightFeatures = (x: ArrayLike<number>, d: number): Float32Array => {
+    const buf = new Float32Array(d);
+    for (let i = 0; i < d; i++) {
+      buf[i] = assertFiniteF32(x[i] ?? 0, `x[${i}]`);
+    }
+    return buf;
   };
 
-  program.actions.adapt_init(
-    current.inDim,
-    current.outDim,
-    current.gain,
-    current.ridge,
-    current.dzClamp,
-    current.biasLr,
-  );
-
-  const writeFeatures = (x: ArrayLike<number>): void => {
-    const d = current.inDim;
-    for (let i = 0; i < d; i++) {
-      inTbl.x[i] = x[i] ?? 0;
-    }
-    for (let i = d; i < ADAPT_MAX_IN_DIM; i++) {
-      inTbl.x[i] = 0;
-    }
+  const commitFeatures = (buf: Float32Array): void => {
+    inTbl.x.set(buf, 0);
+    for (let i = buf.length; i < ADAPT_MAX_IN_DIM; i++) inTbl.x[i] = 0;
   };
 
   return {
     program,
     configure(overrides?: Partial<OnlineAdaptConfig>): void {
       if (!overrides) return;
-      const inDim = clampDim(overrides.inDim ?? current.inDim, ADAPT_MAX_IN_DIM, "inDim");
-      const outDim = clampDim(overrides.outDim ?? current.outDim, ADAPT_MAX_OUT_DIM, "outDim");
-      const gain = assertFinite(overrides.gain ?? current.gain, "gain");
-      const ridge = assertFinite(overrides.ridge ?? current.ridge, "ridge");
-      const dzClamp = assertFinite(overrides.dzClamp ?? current.dzClamp, "dzClamp");
-      const biasLr = assertFinite(overrides.biasLr ?? current.biasLr, "biasLr");
-      current = { inDim, outDim, gain, ridge, dzClamp, biasLr };
-      cfgTbl.in_dim[0] = inDim;
-      cfgTbl.out_dim[0] = outDim;
-      cfgTbl.gain[0] = gain;
-      cfgTbl.ridge[0] = ridge;
-      cfgTbl.dz_clamp[0] = dzClamp;
-      cfgTbl.bias_lr[0] = biasLr;
+      const cfg = validateConfig(readConfig(), overrides);
+      program.actions.adapt_configure(cfg.inDim, cfg.outDim, cfg.gain, cfg.ridge, cfg.dzClamp, cfg.biasLr);
     },
     resetWeights(): void {
       program.actions.adapt_reset_weights();
     },
     setWeights(weights: ArrayLike<number>, bias?: ArrayLike<number>): void {
       if (weights.length !== ADAPT_WEIGHT_LEN) {
-        throw new RangeError(
-          `Expected ${ADAPT_WEIGHT_LEN} weights (4x16 row-major), got ${weights.length}`,
-        );
+        throw new RangeError(`Expected ${ADAPT_WEIGHT_LEN} weights (4x16 row-major), got ${weights.length}`);
       }
+      const nextW = new Float32Array(ADAPT_WEIGHT_LEN);
       for (let i = 0; i < ADAPT_WEIGHT_LEN; i++) {
-        wTbl.w[i] = assertFinite(weights[i] ?? 0, `weights[${i}]`);
+        nextW[i] = assertFiniteF32(weights[i] ?? 0, `weights[${i}]`);
       }
+      let nextB: Float32Array | null = null;
       if (bias !== undefined) {
+        nextB = new Float32Array(ADAPT_MAX_OUT_DIM);
         for (let o = 0; o < ADAPT_MAX_OUT_DIM; o++) {
-          wTbl.b[o] = assertFinite(bias[o] ?? 0, `bias[${o}]`);
+          nextB[o] = assertFiniteF32(bias[o] ?? 0, `bias[${o}]`);
         }
       }
+      wTbl.w.set(nextW);
+      if (nextB !== null) wTbl.b.set(nextB);
     },
     forward(x: ArrayLike<number>, outPred?: Float32Array): Float32Array {
-      writeFeatures(x);
+      const cfg = readConfig();
+      const feat = preflightFeatures(x, cfg.inDim);
+      commitFeatures(feat);
       program.actions.adapt_forward();
-      const m = current.outDim;
-      const dst = outPred ?? new Float32Array(m);
-      for (let o = 0; o < m; o++) {
-        dst[o] = outTbl.pred[o] ?? 0;
-      }
+      const dst = outPred ?? new Float32Array(cfg.outDim);
+      for (let o = 0; o < cfg.outDim; o++) dst[o] = outTbl.pred[o] ?? 0;
       return dst;
     },
     adapt(
@@ -211,16 +250,17 @@ export function createOnlineAdaptRunner(
       goal: ArrayLike<number>,
       outPred?: Float32Array,
     ): OnlineAdaptStepMetrics {
-      writeFeatures(x);
-      const m = current.outDim;
-      for (let o = 0; o < m; o++) {
-        inTbl.goal[o] = goal[o] ?? 0;
+      const cfg = readConfig();
+      const feat = preflightFeatures(x, cfg.inDim);
+      const goals = new Float32Array(cfg.outDim);
+      for (let o = 0; o < cfg.outDim; o++) {
+        goals[o] = assertFiniteF32(goal[o] ?? 0, `goal[${o}]`);
       }
+      commitFeatures(feat);
+      for (let o = 0; o < cfg.outDim; o++) inTbl.goal[o] = goals[o] ?? 0;
       program.actions.adapt_step();
       if (outPred !== undefined) {
-        for (let o = 0; o < m; o++) {
-          outPred[o] = outTbl.pred[o] ?? 0;
-        }
+        for (let o = 0; o < cfg.outDim; o++) outPred[o] = outTbl.pred[o] ?? 0;
       }
       return {
         updates: statsTbl.updates[0] ?? 0,
@@ -228,20 +268,9 @@ export function createOnlineAdaptRunner(
         normSq: statsTbl.last_norm_sq[0] ?? 0,
       };
     },
-    getConfig(): OnlineAdaptConfig {
-      return {
-        inDim: cfgTbl.in_dim[0] ?? current.inDim,
-        outDim: cfgTbl.out_dim[0] ?? current.outDim,
-        gain: cfgTbl.gain[0] ?? current.gain,
-        ridge: cfgTbl.ridge[0] ?? current.ridge,
-        dzClamp: cfgTbl.dz_clamp[0] ?? current.dzClamp,
-        biasLr: cfgTbl.bias_lr[0] ?? current.biasLr,
-      };
-    },
+    getConfig: readConfig,
     dispose(): void {
-      if (program.dispose) {
-        program.dispose();
-      }
+      if (program.dispose) program.dispose();
     },
   };
 }
