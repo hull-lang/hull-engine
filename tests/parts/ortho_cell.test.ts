@@ -165,6 +165,18 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
       } finally {
         rOrtho.dispose();
       }
+      // Kahan-compensated dot product cancels large exact-zero sums cleanly
+      const rCancel = createOrthoCellRunner(orthoCellMod.createProgram(), { dim: 5, alpha: 1.0, beta: 2.0 });
+      try {
+        rCancel.setState([1e10, 5e9, -1e10, 0, -5e9]);
+        rCancel.applyHouseholder([1, 1, 1, 1, 1]);
+        expect(rCancel.readState()[3]).toBe(0);
+        rCancel.setState([1e10, 5e9, -1e10, 0, -5e9]);
+        rCancel.stepDyT([0, 0, 0, 0, 0], [1, 1, 1, 1, 1]);
+        expect(rCancel.readState()[3]).toBe(0);
+      } finally {
+        rCancel.dispose();
+      }
     } finally {
       r.dispose();
     }

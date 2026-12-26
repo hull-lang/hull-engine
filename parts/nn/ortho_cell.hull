@@ -104,11 +104,20 @@ pub action apply_householder_step() effects pure {
       } else {
         1.0
       }
-      let mut uh_scaled: f32 = 0.0
+      let mut uh_sum: f32 = 0.0
+      let mut uh_comp: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += (ui * OrthoState.h[i]) / scale_h
+        let term = (ui * OrthoState.h[i]) / scale_h
+        let t = uh_sum + term
+        if abs(uh_sum) >= abs(term) {
+          uh_comp += (uh_sum - t) + term
+        } else {
+          uh_comp += (term - t) + uh_sum
+        }
+        uh_sum = t
       }
+      let uh_scaled = uh_sum + uh_comp
       let half_coeff = ((0.5 * beta) / uu) * uh_scaled
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
@@ -181,11 +190,20 @@ pub action step_dyt_ortho_cell() effects pure {
       } else {
         1.0
       }
-      let mut uh_scaled: f32 = 0.0
+      let mut uh_sum: f32 = 0.0
+      let mut uh_comp: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += (ui * OrthoState.h[i]) / scale_h
+        let term = (ui * OrthoState.h[i]) / scale_h
+        let t = uh_sum + term
+        if abs(uh_sum) >= abs(term) {
+          uh_comp += (uh_sum - t) + term
+        } else {
+          uh_comp += (term - t) + uh_sum
+        }
+        uh_sum = t
       }
+      let uh_scaled = uh_sum + uh_comp
       half_coeff = ((0.5 * beta) / uu) * uh_scaled
     }
   } else {
