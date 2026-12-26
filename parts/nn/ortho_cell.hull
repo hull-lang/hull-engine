@@ -97,15 +97,22 @@ pub action apply_householder_step() effects pure {
       340282346638528859811704183484516925440.0
     }
     if uu > 0.0 and max_uh > 0.0 {
+      let scale_h: f32 = if max_uh > 1.0e30 {
+        18446744073709551616.0
+      } else if max_uh < 1.0e-30 {
+        5.421010862427522e-20
+      } else {
+        1.0
+      }
       let mut uh_scaled: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += (ui * OrthoState.h[i]) / max_uh
+        uh_scaled += (ui * OrthoState.h[i]) / scale_h
       }
       let half_coeff = ((0.5 * beta) / uu) * uh_scaled
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        let half_delta = (half_coeff * ui) * max_uh
+        let half_delta = (half_coeff * ui) * scale_h
         OrthoState.h[i] = (OrthoState.h[i] - half_delta) - half_delta
       }
     }
@@ -148,9 +155,10 @@ pub action step_dyt_ortho_cell() effects pure {
   }
 
   let mut half_coeff: f32 = 0.0
-  let mut max_uh: f32 = 0.0
+  let mut scale_h: f32 = 1.0
   if max_v > 0.0 {
     let mut uu: f32 = 0.0
+    let mut max_uh: f32 = 0.0
     for i in 0..k {
       let ui = OrthoParams.v[i] / max_v
       uu += ui * ui
@@ -166,10 +174,17 @@ pub action step_dyt_ortho_cell() effects pure {
       340282346638528859811704183484516925440.0
     }
     if uu > 0.0 and max_uh > 0.0 {
+      scale_h = if max_uh > 1.0e30 {
+        18446744073709551616.0
+      } else if max_uh < 1.0e-30 {
+        5.421010862427522e-20
+      } else {
+        1.0
+      }
       let mut uh_scaled: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += (ui * OrthoState.h[i]) / max_uh
+        uh_scaled += (ui * OrthoState.h[i]) / scale_h
       }
       half_coeff = ((0.5 * beta) / uu) * uh_scaled
     }
@@ -184,7 +199,7 @@ pub action step_dyt_ortho_cell() effects pure {
     } else {
       0.0
     }
-    let half_delta = (half_coeff * ui) * max_uh
+    let half_delta = (half_coeff * ui) * scale_h
     let h_rot = (OrthoState.h[i] - half_delta) - half_delta
     let pre = h_rot + OrthoParams.w_in[i] * OrthoState.x[i] + OrthoParams.b_in[i]
     let h_next = dyt_scalar(pre, alpha, OrthoParams.gamma[i], OrthoParams.shift[i])

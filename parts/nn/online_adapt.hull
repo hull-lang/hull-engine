@@ -34,7 +34,6 @@ hull AdaptStats[1] {
   updates: u32
   last_norm_sq: f32
   last_mse: f32
-  last_ok: u32
 }
 
 @ephemeral hull AdaptScratch[1] {
@@ -44,6 +43,7 @@ hull AdaptStats[1] {
   cand_pred: [4]f32
   cand_dz: [4]f32
   cand_step: [4]f32
+  last_ok: u32
 }
 
 @shared
@@ -121,7 +121,7 @@ pub action adapt_init(
   AdaptStats.updates[0] = u32(0)
   AdaptStats.last_norm_sq[0] = 0.0
   AdaptStats.last_mse[0] = 0.0
-  AdaptStats.last_ok[0] = u32(1)
+  AdaptScratch.last_ok[0] = u32(1)
 }
 
 pub action adapt_reset_weights() effects pure {
@@ -149,7 +149,7 @@ pub action adapt_reset_weights() effects pure {
   AdaptStats.updates[0] = u32(0)
   AdaptStats.last_norm_sq[0] = 0.0
   AdaptStats.last_mse[0] = 0.0
-  AdaptStats.last_ok[0] = u32(1)
+  AdaptScratch.last_ok[0] = u32(1)
 }
 
 pub action adapt_forward() effects pure {
@@ -160,7 +160,7 @@ pub action adapt_forward() effects pure {
   AdaptStats.len = u32(1)
   AdaptScratch.len = u32(1)
 
-  AdaptStats.last_ok[0] = u32(0)
+  AdaptScratch.last_ok[0] = u32(0)
   let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
   let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
 
@@ -203,7 +203,7 @@ pub action adapt_forward() effects pure {
     AdaptOut.logit[o] = AdaptScratch.cand_logit[o]
     AdaptOut.pred[o] = AdaptScratch.cand_pred[o]
   }
-  AdaptStats.last_ok[0] = u32(1)
+  AdaptScratch.last_ok[0] = u32(1)
 }
 
 pub action adapt_step() effects pure {
@@ -214,7 +214,7 @@ pub action adapt_step() effects pure {
   AdaptStats.len = u32(1)
   AdaptScratch.len = u32(1)
 
-  AdaptStats.last_ok[0] = u32(0)
+  AdaptScratch.last_ok[0] = u32(0)
   let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
   let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
   let raw_gain = AdaptConfig.gain[0]
@@ -356,5 +356,5 @@ pub action adapt_step() effects pure {
   }
   AdaptStats.last_mse[0] = cand_mse
   AdaptStats.updates[0] += u32(1)
-  AdaptStats.last_ok[0] = u32(1)
+  AdaptScratch.last_ok[0] = u32(1)
 }

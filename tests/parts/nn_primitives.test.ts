@@ -165,7 +165,7 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
         pRepro.tables.AdaptInput.goal[0] = 0.99;
         const w0Before = pRepro.tables.AdaptWeights.w[0];
         pRepro.actions.adapt_step();
-        expect(pRepro.tables.AdaptStats.last_ok[0]).toBe(0);
+        expect(pRepro.tables.AdaptScratch.last_ok[0]).toBe(0);
         expect(pRepro.tables.AdaptStats.updates[0]).toBe(0);
         expect(pRepro.tables.AdaptWeights.w[0]).toBe(w0Before);
         expect(Number.isFinite(pRepro.tables.AdaptOut.logit[0] ?? Number.NaN)).toBe(true);
@@ -183,7 +183,7 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
         const warmPred = rStale.forward([0, 0]);
         expect(warmPred[0]).toBeCloseTo(Math.tanh(0.5), 5);
         expect(() => rStale.forward([1e20, 2e20])).toThrow(RangeError);
-        expect(rStale.program.tables.AdaptStats.last_ok[0]).toBe(0);
+        expect(rStale.program.tables.AdaptScratch.last_ok[0]).toBe(0);
         expect(() => rStale.adapt([1e20, 2e20], [0.5])).toThrow(RangeError);
         expect(rStale.program.tables.AdaptStats.updates[0]).toBe(0);
       } finally {
@@ -203,7 +203,7 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
         const stepOut = new Float32Array(1);
         const st = rSimd.adapt(x8, [0.5], stepOut);
         expect(st.updates).toBe(1);
-        expect(rSimd.program.tables.AdaptStats.last_ok[0]).toBe(1);
+        expect(rSimd.program.tables.AdaptScratch.last_ok[0]).toBe(1);
         expect(Number.isFinite(stepOut[0] ?? Number.NaN)).toBe(true);
         for (let i = 0; i < 8; i++) {
           expect(Number.isFinite(rSimd.program.tables.AdaptWeights.w[i] ?? Number.NaN)).toBe(true);
@@ -235,16 +235,16 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
       const beforePred = runner.forward([0, 1]);
       const beforeHash = rt.program.actions.hull_slab_hash();
       const snap = rt.snapshot();
-      // @ephemeral AdaptScratch mutations and repeated rejected updates must not alter authoritative hull_slab_hash()
+      // First rejection from last_ok=1 and @ephemeral AdaptScratch mutations must not alter hull_slab_hash()
       const wOvf = new Float32Array(64);
       wOvf[0] = 1e20;
       wOvf[1] = -1e20;
       runner.setWeights(wOvf, [0.5, 0]);
       rt.program.tables.AdaptInput.x.set([1e20, 2e20]);
-      rt.program.tables.AdaptStats.last_ok[0] = 0;
+      expect(rt.program.tables.AdaptScratch.last_ok[0]).toBe(1);
       const hashBeforeReject = rt.program.actions.hull_slab_hash();
       rt.program.actions.adapt_step();
-      expect(rt.program.tables.AdaptStats.last_ok[0]).toBe(0);
+      expect(rt.program.tables.AdaptScratch.last_ok[0]).toBe(0);
       expect(rt.program.actions.hull_slab_hash()).toBe(hashBeforeReject);
       rt.program.tables.AdaptScratch.cand_w[0] = 12345.0;
       expect(rt.program.actions.hull_slab_hash()).toBe(hashBeforeReject);

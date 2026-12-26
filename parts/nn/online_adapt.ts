@@ -62,6 +62,8 @@ export interface OnlineAdaptProgramLike {
       readonly updates: Uint32Array;
       readonly last_norm_sq: Float32Array;
       readonly last_mse: Float32Array;
+    };
+    readonly AdaptScratch: {
       readonly last_ok: Uint32Array;
     };
   };
@@ -181,6 +183,7 @@ export function createOnlineAdaptRunner(
   const inTbl = program.tables.AdaptInput;
   const outTbl = program.tables.AdaptOut;
   const statsTbl = program.tables.AdaptStats;
+  const scratchTbl = program.tables.AdaptScratch;
 
   const readConfig = (): OnlineAdaptConfig => ({
     inDim: clampDimRead(cfgTbl.in_dim[0] ?? ADAPT_MAX_IN_DIM, ADAPT_MAX_IN_DIM),
@@ -242,7 +245,7 @@ export function createOnlineAdaptRunner(
       const feat = preflightFeatures(x, cfg.inDim);
       commitFeatures(feat);
       program.actions.adapt_forward();
-      if ((statsTbl.last_ok[0] ?? 0) !== 1) {
+      if ((scratchTbl.last_ok[0] ?? 0) !== 1) {
         throw new RangeError("adapt_forward rejected: non-finite intermediate or float32 overflow");
       }
       const dst = outPred ?? new Float32Array(cfg.outDim);
@@ -263,7 +266,7 @@ export function createOnlineAdaptRunner(
       commitFeatures(feat);
       for (let o = 0; o < cfg.outDim; o++) inTbl.goal[o] = goals[o] ?? 0;
       program.actions.adapt_step();
-      if ((statsTbl.last_ok[0] ?? 0) !== 1) {
+      if ((scratchTbl.last_ok[0] ?? 0) !== 1) {
         throw new RangeError("adapt_step rejected: non-finite intermediate or float32 overflow");
       }
       if (outPred !== undefined) {

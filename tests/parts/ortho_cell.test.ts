@@ -153,6 +153,18 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
       expect(Math.abs((hDyt[0] ?? 0) - 1.0)).toBeLessThan(1e-6);
       expect(hDyt[1] ?? 0).toBeLessThan(0);
       expect(Math.abs((hDyt[1] ?? 0) + 1e-8)).toBeLessThan(1e-13);
+
+      // Exact zero dot product (v ⊥ h) with large components must not introduce non-power-of-2 scaling drift
+      const rOrtho = createOrthoCellRunner(orthoCellMod.createProgram(), { dim: 4, alpha: 1.0, beta: 2.0 });
+      try {
+        rOrtho.setState([3e8, -1e8, -4e8, 0]);
+        rOrtho.applyHouseholder([1, 1, 0.5, 1]);
+        expect(Array.from(rOrtho.readState())).toEqual([3e8, -1e8, -4e8, 0]);
+        rOrtho.stepDyT([0, 0, 0, 0], [1, 1, 0.5, 1]);
+        expect(rOrtho.readState()[3]).toBe(0);
+      } finally {
+        rOrtho.dispose();
+      }
     } finally {
       r.dispose();
     }
