@@ -142,9 +142,9 @@ describe("templates/game static hygiene & line budgets", () => {
     const deps = raw["dependencies"], devDeps = raw["devDependencies"];
     const peers = rootPkg["peerDependencies"], peerMeta = rootPkg["peerDependenciesMeta"];
     expect(isRecord(deps) && deps["@hull-lang/engine"]).toBe(`^${String(rootPkg["version"])}`);
-    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.12.0");
-    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.12.0");
-    expect(isRecord(peers) && peers["@hull-lang/vite"]).toBe("^0.12.0");
+    expect(isRecord(deps) && deps["@hull-lang/sdk"]).toBe("^0.12.1");
+    expect(isRecord(devDeps) && devDeps["@hull-lang/vite"]).toBe("^0.12.1");
+    expect(isRecord(peers) && peers["@hull-lang/vite"]).toBe("^0.12.1");
     expect(isRecord(peerMeta) && isRecord(peerMeta["@hull-lang/vite"]) && peerMeta["@hull-lang/vite"]["optional"]).toBe(true);
   });
 
