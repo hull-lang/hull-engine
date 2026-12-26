@@ -123,30 +123,33 @@ export function parseWgslCostReport(jsonText: string, budget?: WgslCostBudget): 
     };
   });
 
+  if (!Array.isArray(parsed["entry_point_list"])) {
+    throw new Error("Invalid hull --wgsl --json: missing required 'entry_point_list' array");
+  }
   const violations: WgslBudgetViolation[] = [];
-  if (parsed["entry_point_list"] !== undefined) {
-    if (!Array.isArray(parsed["entry_point_list"])) throw new Error("Invalid hull --wgsl --json: entry_point_list must be an array");
-    if (parsed["entry_points"] !== undefined) {
-      const epCount = requireNonNegInt(parsed, "entry_points", "root");
-      if (epCount !== parsed["entry_point_list"].length) {
-        violations.push({
-          kind: "missing_cost", entryPoint: file, actual: parsed["entry_point_list"].length, limit: epCount,
-          message: `entry_points=${epCount} does not match entry_point_list.length=${parsed["entry_point_list"].length}`,
-        });
-      }
+  if (parsed["entry_points"] !== undefined) {
+    const epCount = requireNonNegInt(parsed, "entry_points", "root");
+    if (epCount !== parsed["entry_point_list"].length) {
+      violations.push({
+        kind: "missing_cost", entryPoint: file, actual: parsed["entry_point_list"].length, limit: epCount,
+        message: `entry_points=${epCount} does not match entry_point_list.length=${parsed["entry_point_list"].length}`,
+      });
     }
-    const computeNames = new Set(computeCosts.map((c) => c.name));
-    const fragNames = new Set(fragCosts.map((f) => f.name));
-    for (let i = 0; i < parsed["entry_point_list"].length; i++) {
-      const ep = parsed["entry_point_list"][i];
-      if (!isRecord(ep)) throw new Error(`Invalid hull --wgsl --json: entry_point_list[${i}] must be an object`);
-      const name = requireStr(ep, "name", `entry_point_list[${i}]`);
-      const stage = requireStr(ep, "stage", `entry_point_list[${i}]`);
-      if (stage === "compute" && !computeNames.has(name)) {
-        violations.push({ kind: "missing_cost", entryPoint: name, actual: 0, limit: 1, message: `Missing compute_costs record for compute entry '${name}'` });
-      } else if (stage === "fragment" && !fragNames.has(name)) {
-        violations.push({ kind: "missing_cost", entryPoint: name, actual: 0, limit: 1, message: `Missing frag_costs record for fragment entry '${name}'` });
-      }
+  }
+  const computeNames = new Set(computeCosts.map((c) => c.name));
+  const fragNames = new Set(fragCosts.map((f) => f.name));
+  for (let i = 0; i < parsed["entry_point_list"].length; i++) {
+    const ep = parsed["entry_point_list"][i];
+    if (!isRecord(ep)) throw new Error(`Invalid hull --wgsl --json: entry_point_list[${i}] must be an object`);
+    const name = requireStr(ep, "name", `entry_point_list[${i}]`);
+    const stage = requireStr(ep, "stage", `entry_point_list[${i}]`);
+    if (stage !== "compute" && stage !== "fragment" && stage !== "vertex") {
+      throw new Error(`Invalid hull --wgsl --json: entry_point_list[${i}].stage unknown '${stage}'`);
+    }
+    if (stage === "compute" && !computeNames.has(name)) {
+      violations.push({ kind: "missing_cost", entryPoint: name, actual: 0, limit: 1, message: `Missing compute_costs record for compute entry '${name}'` });
+    } else if (stage === "fragment" && !fragNames.has(name)) {
+      violations.push({ kind: "missing_cost", entryPoint: name, actual: 0, limit: 1, message: `Missing frag_costs record for fragment entry '${name}'` });
     }
   }
 

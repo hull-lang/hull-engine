@@ -138,7 +138,8 @@ export function runInterleavedAB(options: InterleavedABOptions): InterleavedABRe
   const timeCall = (fn: () => void): number => {
     const t0 = nowMs();
     fn();
-    return Math.max(0, nowMs() - t0);
+    const dt = nowMs() - t0;
+    return Number.isFinite(dt) ? Math.max(0, dt) : Number.NaN;
   };
 
   const baseSamples: number[] = [];
@@ -160,8 +161,14 @@ export function runInterleavedAB(options: InterleavedABOptions): InterleavedABRe
 
   const baseStats = summarizeSamples(baseSamples);
   const candStats = summarizeSamples(candSamples);
-  const allResolved = (xs: readonly number[]): boolean => xs.every((v) => v > 0);
-  const armsResolved = allResolved(baseSamples) && allResolved(candSamples) && baseStats.median > 0 && candStats.median > 0;
+  const allResolved = (xs: readonly number[]): boolean => xs.every((v) => Number.isFinite(v) && v > 0);
+  const armsResolved =
+    allResolved(baseSamples) &&
+    allResolved(candSamples) &&
+    Number.isFinite(baseStats.median) &&
+    baseStats.median > 0 &&
+    Number.isFinite(candStats.median) &&
+    candStats.median > 0;
 
   let controlDriftPct = 0;
   let controlValid = armsResolved;

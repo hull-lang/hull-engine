@@ -190,6 +190,28 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
         rStale.dispose();
       }
 
+      // P1 #1 (r3) exact Astra SIMD-vs-scalar repro: 8-feature lane cancellation must never commit NaN with last_ok=1
+      const rSimd = createOnlineAdaptRunner(onlineAdaptMod.createProgram(), { inDim: 8, outDim: 1, gain: 0.9, ridge: 0.1, dzClamp: 3.5, biasLr: 0 });
+      try {
+        const wSimd = new Float32Array(64);
+        const pat = [1, 1, -1, -1, 1, 1, -1, -1];
+        for (let i = 0; i < 8; i++) wSimd[i] = (pat[i] ?? 0) * 1e18;
+        rSimd.setWeights(wSimd, [0, 0, 0, 0]);
+        const x8 = Array.from({ length: 8 }, () => 1e20);
+        const fwd = rSimd.forward(x8);
+        expect(Number.isFinite(fwd[0] ?? Number.NaN)).toBe(true);
+        const stepOut = new Float32Array(1);
+        const st = rSimd.adapt(x8, [0.5], stepOut);
+        expect(st.updates).toBe(1);
+        expect(rSimd.program.tables.AdaptStats.last_ok[0]).toBe(1);
+        expect(Number.isFinite(stepOut[0] ?? Number.NaN)).toBe(true);
+        for (let i = 0; i < 8; i++) {
+          expect(Number.isFinite(rSimd.program.tables.AdaptWeights.w[i] ?? Number.NaN)).toBe(true);
+        }
+      } finally {
+        rSimd.dispose();
+      }
+
       // Finite f32 1e20 on clean weights succeeds with finite post-update weights & predictions
       runner.resetWeights();
       const predOut = new Float32Array(2);

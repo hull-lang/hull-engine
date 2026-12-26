@@ -50,6 +50,19 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
         expect(h[1]).toBeCloseTo(2, 5);
       }
 
+      // P2 #4 (r3) exact Astra repro: huge h=[2e38, 2] + subnormal v=[1e-39, 0] -> exact [-2e38, 2] & finite DyT
+      runner.setState([2e38, 2]);
+      runner.applyHouseholder([1e-39, 0]);
+      const hHuge = runner.readState();
+      expect(hHuge[0]).toBe(Math.fround(-2e38));
+      expect(hHuge[1]).toBeCloseTo(2, 5);
+
+      runner.setState([2e38, 2]);
+      runner.stepDyT([0, 0], [1e-39, 0]);
+      const dytHuge = runner.readState();
+      expect(dytHuge[0]).toBeCloseTo(-1, 5);
+      expect(dytHuge[1]).toBeCloseTo(Math.tanh(2), 5);
+
       // P2 #4: subnormal v=[1e-39, 0] in stepDyT produces finite non-NaN output
       runner.setState([1, 2]);
       runner.stepDyT([0, 0], [1e-39, 0]);

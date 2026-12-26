@@ -69,6 +69,17 @@ describe("core/host/bench runInterleavedAB", () => {
     });
     expect(quantized.controlValid).toBe(false);
     expect(Number.isNaN(quantized.speedup)).toBe(true);
+
+    // P2 #6 (r3): non-finite clock tick [0, 1, 2, Infinity] must mark controlValid=false and speedup=NaN
+    const ticks = [0, 1, 2, Number.POSITIVE_INFINITY];
+    let ti = 0;
+    const infClock = runInterleavedAB({
+      warmup: 0, iterations: 1, nowMs: () => ticks[Math.min(ti++, ticks.length - 1)] ?? Number.POSITIVE_INFINITY,
+      baseline: () => {},
+      candidate: () => {},
+    });
+    expect(infClock.controlValid).toBe(false);
+    expect(Number.isNaN(infClock.speedup)).toBe(true);
   });
 
   test("runs live performance.now() timing cleanly", () => {
@@ -123,13 +134,34 @@ describe("core/host/bench parseWgslCostReport (live Hull 0.12 --wgsl --json)", (
       expect(missingCost.ok).toBe(false);
       expect(missingCost.violations[0]?.kind).toBe("missing_cost");
 
-      // P2 #7: reject minimal {"ok":true}, non-WGSL check --json, string counts, and fractional counts
+      // P2 #5 (r3) & P2 #7: missing entry_point_list, bad entry_points, unknown stage, fractional counts all fail closed
       expect(() => parseWgslCostReport('{"ok":true}')).toThrow();
       expect(() => parseWgslCostReport(runHull(["check", "--json", "core/surface.hull"]))).toThrow();
       expect(() =>
+        parseWgslCostReport(JSON.stringify({ ok: true, file: "no_eps.wgsl", compute_costs: [], frag_costs: [], diagnostics: [] })),
+      ).toThrow();
+      expect(() =>
         parseWgslCostReport(
           JSON.stringify({
-            ok: true, file: "frac.wgsl",
+            ok: true, file: "neg_ep.wgsl", entry_points: -1, entry_point_list: [],
+            compute_costs: [], frag_costs: [], diagnostics: [],
+          }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseWgslCostReport(
+          JSON.stringify({
+            ok: true, file: "bad_stage.wgsl", entry_points: 1,
+            entry_point_list: [{ name: "k", stage: "mesh" }],
+            compute_costs: [], frag_costs: [], diagnostics: [],
+          }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseWgslCostReport(
+          JSON.stringify({
+            ok: true, file: "frac.wgsl", entry_points: 1,
+            entry_point_list: [{ name: "k", stage: "compute" }],
             compute_costs: [{ name: "k", peak_live_scalars: 19.5, peak_line: 10, peak_live_vars: [], alu_ops: 1, mem_ops: 1 }],
             frag_costs: [], diagnostics: [],
           }),

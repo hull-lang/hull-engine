@@ -275,7 +275,7 @@ export function createFactGraphHost(
         throw new RangeError(`topK must be an integer >= 0 (got ${topK})`);
       }
 
-      const validatedSeeds: { readonly atomIdx: number; readonly score: number }[] = [];
+      const seedSums = new Map<number, number>();
       for (let i = 0; i < seeds.length; i++) {
         if (!(i in seeds)) {
           throw new RangeError(`seeds[${i}] is a sparse hole; provide a dense seed array`);
@@ -284,15 +284,20 @@ export function createFactGraphHost(
         if (s === undefined || s === null) {
           throw new RangeError(`seeds[${i}] must be a defined seed object`);
         }
-        validatedSeeds.push({
-          atomIdx: assertAtomIdx(s.atomIdx, n, `seeds[${i}].atomIdx`),
-          score: assertPositiveFiniteF32(s.score, `seeds[${i}].score`),
-        });
+        const atomIdx = assertAtomIdx(s.atomIdx, n, `seeds[${i}].atomIdx`);
+        const score = assertPositiveFiniteF32(s.score, `seeds[${i}].score`);
+        seedSums.set(atomIdx, (seedSums.get(atomIdx) ?? 0) + score);
       }
 
+      let maxSeed = 0;
+      for (const sum of seedSums.values()) {
+        if (sum > maxSeed) maxSeed = sum;
+      }
       for (let i = 0; i < n; i++) work.seed_score[i] = 0;
-      for (const s of validatedSeeds) {
-        work.seed_score[s.atomIdx] = (work.seed_score[s.atomIdx] ?? 0) + s.score;
+      if (maxSeed > 0) {
+        for (const [atomIdx, sum] of seedSums.entries()) {
+          work.seed_score[atomIdx] = Math.fround(sum / maxSeed);
+        }
       }
 
       program.actions.run_ppr(alpha, steps);

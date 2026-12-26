@@ -149,15 +149,38 @@ describe("core/fact_graph (Deterministic Zero-Forgetting SoA CSR Fact-Graph)", (
       }
     }
 
-    // Two 2e38 seeds must normalize cleanly without overflow
+    // Duplicate 2e38 seeds targeting the SAME atom + two distinct 2e38 seeds must conserve mass
     const seedHost = createFactGraphHost(factGraphMod.createProgram());
     try {
       for (let i = 0; i < 3; i++) seedHost.insertAtom({ docId: i });
       seedHost.setEdges([{ src: 0, dst: 2 }, { src: 1, dst: 2 }]);
       seedHost.runPpr([{ atomIdx: 0, score: 2e38 }, { atomIdx: 1, score: 2e38 }], { alpha: 0.85, steps: 8 });
       expect(Math.abs(sumScoresF64(seedHost.program.tables.FactPprWork.query_out, 3) - 1.0)).toBeLessThan(1e-5);
+      for (const steps of [1, 64]) {
+        seedHost.runPpr([{ atomIdx: 0, score: 2e38 }, { atomIdx: 0, score: 2e38 }], { alpha: 0.85, steps });
+        expect(Math.abs(sumScoresF64(seedHost.program.tables.FactPprWork.query_out, 3) - 1.0)).toBeLessThan(1e-5);
+      }
     } finally {
       seedHost.dispose();
+    }
+
+    // P2 #3 (r3) exact Astra 2000-atom fan-in: per-destination Kahan keeps atom 0 > atom 1999 matching f64
+    const fanHost = createFactGraphHost(factGraphMod.createProgram());
+    try {
+      for (let i = 0; i < 2000; i++) fanHost.insertAtom({ docId: i });
+      const fanEdges: FactEdgeInput[] = [];
+      const fanSeeds: { readonly atomIdx: number; readonly score: number }[] = [];
+      for (let i = 0; i < 2000; i++) {
+        if (i !== 0 && i !== 1999) fanEdges.push({ src: i, dst: i < 1000 ? 0 : 1999 });
+        fanSeeds.push({ atomIdx: i, score: i === 1999 ? 0.92 : 1.0 });
+      }
+      fanHost.setEdges(fanEdges);
+      fanHost.runPpr(fanSeeds, { alpha: 0.85, steps: 64 });
+      const qFan = fanHost.program.tables.FactPprWork.query_out;
+      expect(qFan[0] ?? 0).toBeGreaterThan(qFan[1999] ?? 1);
+      expect(Math.abs(sumScoresF64(qFan, 2000) - 1.0)).toBeLessThan(1e-5);
+    } finally {
+      fanHost.dispose();
     }
 
     // Nit: independently computed f64 reference distribution parity on multi-hop + hub graph
