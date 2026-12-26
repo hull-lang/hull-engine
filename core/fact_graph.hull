@@ -1,8 +1,8 @@
 // Deterministic Zero-Forgetting SoA CSR Fact-Graph (`core/fact_graph.hull`).
 // - Alive-masked SoA FactAtoms[1] (2048 slots) with O(1) surgical tombstone delete
 // - Exact 64-bit symbol hash lookup returning highest-version live atom (0% tombstoned leakage)
-// - Probability-conserving IDF-weighted sparse CSR Personalized PageRank computed over the
-//   live induced subgraph (0% stale leakage, dangling mass redistribution)
+// - Scale-invariant, Kahan-compensated, probability-conserving IDF-weighted sparse CSR
+//   Personalized PageRank over the live induced subgraph (0% stale leakage)
 
 @budget(hull_kb: 256, tables: 4)
 
@@ -27,6 +27,7 @@ hull FactEdges[1] {
   row_off: [2049]u32
   col_dst: [8192]u32
   edge_weight: [8192]f32
+  edge_prob: [8192]f32
 }
 
 hull FactPprWork[1] {
@@ -36,6 +37,11 @@ hull FactPprWork[1] {
   prob_cur: [2048]f32
   prob_next: [2048]f32
   query_out: [2048]f32
+}
+
+@shared
+fn fg_is_finite(v: f32) -> bool {
+  return (v - v) == 0.0
 }
 
 pub action reset_graph() effects pure {
@@ -69,6 +75,7 @@ pub action reset_graph() effects pure {
   for e in 0..8192 {
     FactEdges.col_dst[e] = u32(0)
     FactEdges.edge_weight[e] = 0.0
+    FactEdges.edge_prob[e] = 0.0
   }
 }
 
@@ -153,9 +160,8 @@ pub action lookup_exact(h0: u32, h1: u32) -> i32 effects pure {
   return clamp(best_idx, i32(-1), i32(2047))
 }
 
-// Probability-conserving IDF-weighted sparse CSR Personalized PageRank over the live induced
-// subgraph. Refreshes live degrees & normalized outgoing weights exclusively across live edges,
-// normalizes live seed mass to 1.0, redistributes dangling mass, and enforces 0% stale leakage.
+// Scale-invariant, Kahan-compensated, probability-conserving IDF-weighted sparse CSR
+// Personalized PageRank over the live induced subgraph.
 pub action run_ppr(alpha: f32, steps: u32) effects pure {
   FactGraphMeta.len = u32(1)
   FactAtoms.len = u32(1)
@@ -169,9 +175,16 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
   let steps_u32 = clamp(steps, u32(1), u32(64))
   let num_steps: i32 = i32(steps_u32)
 
-  // 1. Refresh live induced degrees (live outgoing neighbor count) and IDF weights 1 / sqrt(max(1, deg))
+  // 1. Refresh live induced degrees & IDF weights 1 / sqrt(max(1, live_deg)), find max live seed
+  let mut max_seed: f32 = 0.0
   for u in 0..n {
+    FactPprWork.prob_next[u] = 0.0
+    FactPprWork.query_out[u] = 0.0
     if FactAtoms.alive[u] == u32(1) {
+      let s = FactPprWork.seed_score[u]
+      if fg_is_finite(s) and s > max_seed {
+        max_seed = s
+      }
       let start_e: i32 = i32(clamp(FactEdges.row_off[u], u32(0), u32(8192)))
       let end_e: i32 = i32(clamp(FactEdges.row_off[u + 1], u32(start_e), u32(8192)))
       let deg_raw: i32 = end_e - start_e
@@ -179,53 +192,24 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
       for k in 0..deg_raw {
         let e_idx: i32 = clamp(start_e + k, 0, 8191)
         let dst = FactEdges.col_dst[e_idx]
-        if dst < n_u32 {
+        let ew = FactEdges.edge_weight[e_idx]
+        if dst < n_u32 and fg_is_finite(ew) and ew > 0.0 {
           let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
-          if FactAtoms.alive[dst_idx] == u32(1) and FactEdges.edge_weight[e_idx] > 0.0 {
+          if FactAtoms.alive[dst_idx] == u32(1) {
             live_deg += u32(1)
           }
         }
       }
-      let denom_deg: f32 = max(1.0, f32(live_deg))
-      FactAtoms.inv_sqrt_deg[u] = 1.0 / sqrt(denom_deg)
+      FactAtoms.inv_sqrt_deg[u] = 1.0 / sqrt(max(1.0, f32(live_deg)))
     } else {
       FactAtoms.inv_sqrt_deg[u] = 0.0
-    }
-  }
-
-  // 2. Compute effective outgoing weight sums over live neighbors and total live seed mass
-  let mut seed_sum: f32 = 0.0
-  for u in 0..n {
-    FactPprWork.prob_next[u] = 0.0
-    FactPprWork.query_out[u] = 0.0
-    if FactAtoms.alive[u] == u32(1) {
-      let s = max(FactPprWork.seed_score[u], 0.0)
-      seed_sum += s
-
-      let start_e: i32 = i32(clamp(FactEdges.row_off[u], u32(0), u32(8192)))
-      let end_e: i32 = i32(clamp(FactEdges.row_off[u + 1], u32(start_e), u32(8192)))
-      let deg_raw: i32 = end_e - start_e
-      let mut w_sum: f32 = 0.0
-      for k in 0..deg_raw {
-        let e_idx: i32 = clamp(start_e + k, 0, 8191)
-        let dst = FactEdges.col_dst[e_idx]
-        let ew = FactEdges.edge_weight[e_idx]
-        if dst < n_u32 and ew > 0.0 {
-          let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
-          if FactAtoms.alive[dst_idx] == u32(1) {
-            w_sum += ew * FactAtoms.inv_sqrt_deg[dst_idx]
-          }
-        }
-      }
-      FactPprWork.out_weight_sum[u] = w_sum
-    } else {
       FactPprWork.out_weight_sum[u] = 0.0
       FactPprWork.seed_norm[u] = 0.0
       FactPprWork.prob_cur[u] = 0.0
     }
   }
 
-  if seed_sum <= 0.0 {
+  if max_seed <= 0.0 or not fg_is_finite(max_seed) {
     for u in 0..n {
       FactPprWork.seed_norm[u] = 0.0
       FactPprWork.prob_cur[u] = 0.0
@@ -236,10 +220,29 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
     return
   }
 
-  // 3. Normalize seed distribution over live atoms (sum = 1.0)
+  // 2. Rescale live seeds by direct division (/ max_seed) and normalize via Kahan sum
+  let mut seed_sum: f32 = 0.0
+  let mut seed_comp: f32 = 0.0
   for u in 0..n {
     if FactAtoms.alive[u] == u32(1) {
-      let sn = max(FactPprWork.seed_score[u], 0.0) / seed_sum
+      let s = FactPprWork.seed_score[u]
+      if fg_is_finite(s) and s > 0.0 {
+        let y = (s / max_seed) - seed_comp
+        let t = seed_sum + y
+        seed_comp = (t - seed_sum) - y
+        seed_sum = t
+      }
+    }
+  }
+
+  for u in 0..n {
+    if FactAtoms.alive[u] == u32(1) {
+      let s = FactPprWork.seed_score[u]
+      let sn: f32 = if fg_is_finite(s) and s > 0.0 and seed_sum > 0.0 {
+        (s / max_seed) / seed_sum
+      } else {
+        0.0
+      }
       FactPprWork.seed_norm[u] = sn
       FactPprWork.prob_cur[u] = sn
     } else {
@@ -248,12 +251,84 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
     }
   }
 
-  // 4. Power iterations with exact dangling-mass redistribution and zero cutoff
+  // 3. Rescale outgoing live edge weights (/ max_w), Kahan-sum w_eff, precompute edge_prob
+  for u in 0..n {
+    let start_e: i32 = i32(clamp(FactEdges.row_off[u], u32(0), u32(8192)))
+    let end_e: i32 = i32(clamp(FactEdges.row_off[u + 1], u32(start_e), u32(8192)))
+    let deg_raw: i32 = end_e - start_e
+    if FactAtoms.alive[u] == u32(1) {
+      let mut max_w: f32 = 0.0
+      for k in 0..deg_raw {
+        let e_idx: i32 = clamp(start_e + k, 0, 8191)
+        let dst = FactEdges.col_dst[e_idx]
+        let ew = FactEdges.edge_weight[e_idx]
+        if dst < n_u32 and fg_is_finite(ew) and ew > 0.0 {
+          let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
+          if FactAtoms.alive[dst_idx] == u32(1) and ew > max_w {
+            max_w = ew
+          }
+        }
+      }
+      if max_w > 0.0 {
+        let mut w_sum: f32 = 0.0
+        let mut w_comp: f32 = 0.0
+        for k in 0..deg_raw {
+          let e_idx: i32 = clamp(start_e + k, 0, 8191)
+          let dst = FactEdges.col_dst[e_idx]
+          let ew = FactEdges.edge_weight[e_idx]
+          if dst < n_u32 and fg_is_finite(ew) and ew > 0.0 {
+            let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
+            if FactAtoms.alive[dst_idx] == u32(1) {
+              let w_eff = (ew / max_w) * FactAtoms.inv_sqrt_deg[dst_idx]
+              let y = w_eff - w_comp
+              let t = w_sum + y
+              w_comp = (t - w_sum) - y
+              w_sum = t
+            }
+          }
+        }
+        FactPprWork.out_weight_sum[u] = w_sum
+        for k in 0..deg_raw {
+          let e_idx: i32 = clamp(start_e + k, 0, 8191)
+          let dst = FactEdges.col_dst[e_idx]
+          let ew = FactEdges.edge_weight[e_idx]
+          if dst < n_u32 and fg_is_finite(ew) and ew > 0.0 and w_sum > 0.0 {
+            let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
+            if FactAtoms.alive[dst_idx] == u32(1) {
+              FactEdges.edge_prob[e_idx] = ((ew / max_w) * FactAtoms.inv_sqrt_deg[dst_idx]) / w_sum
+            } else {
+              FactEdges.edge_prob[e_idx] = 0.0
+            }
+          } else {
+            FactEdges.edge_prob[e_idx] = 0.0
+          }
+        }
+      } else {
+        FactPprWork.out_weight_sum[u] = 0.0
+        for k in 0..deg_raw {
+          let e_idx: i32 = clamp(start_e + k, 0, 8191)
+          FactEdges.edge_prob[e_idx] = 0.0
+        }
+      }
+    } else {
+      FactPprWork.out_weight_sum[u] = 0.0
+      for k in 0..deg_raw {
+        let e_idx: i32 = clamp(start_e + k, 0, 8191)
+        FactEdges.edge_prob[e_idx] = 0.0
+      }
+    }
+  }
+
+  // 4. Power iterations with Kahan dangling mass + Kahan per-step probability renormalization
   for _step in 0..num_steps {
     let mut dangling_mass: f32 = 0.0
+    let mut dang_comp: f32 = 0.0
     for u in 0..n {
       if FactAtoms.alive[u] == u32(1) and FactPprWork.out_weight_sum[u] <= 0.0 {
-        dangling_mass += FactPprWork.prob_cur[u]
+        let y = FactPprWork.prob_cur[u] - dang_comp
+        let t = dangling_mass + y
+        dang_comp = (t - dangling_mass) - y
+        dangling_mass = t
       }
     }
 
@@ -269,20 +344,21 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
     for src in 0..n {
       if FactAtoms.alive[src] == u32(1) {
         let p_src = FactPprWork.prob_cur[src]
-        let w_sum = FactPprWork.out_weight_sum[src]
-        if p_src > 0.0 and w_sum > 0.0 {
+        if p_src > 0.0 and FactPprWork.out_weight_sum[src] > 0.0 {
           let start_e: i32 = i32(clamp(FactEdges.row_off[src], u32(0), u32(8192)))
           let end_e: i32 = i32(clamp(FactEdges.row_off[src + 1], u32(start_e), u32(8192)))
           let deg_raw: i32 = end_e - start_e
-          let src_scale = (lam * p_src) / w_sum
+          let src_mass = lam * p_src
           for k in 0..deg_raw {
             let e_idx: i32 = clamp(start_e + k, 0, 8191)
-            let dst = FactEdges.col_dst[e_idx]
-            let ew = FactEdges.edge_weight[e_idx]
-            if dst < n_u32 and ew > 0.0 {
-              let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
-              if FactAtoms.alive[dst_idx] == u32(1) {
-                FactPprWork.prob_next[dst_idx] += src_scale * ew * FactAtoms.inv_sqrt_deg[dst_idx]
+            let ep = FactEdges.edge_prob[e_idx]
+            if ep > 0.0 {
+              let dst = FactEdges.col_dst[e_idx]
+              if dst < n_u32 {
+                let dst_idx: i32 = i32(clamp(dst, u32(0), u32(2047)))
+                if FactAtoms.alive[dst_idx] == u32(1) {
+                  FactPprWork.prob_next[dst_idx] += src_mass * ep
+                }
               }
             }
           }
@@ -290,9 +366,20 @@ pub action run_ppr(alpha: f32, steps: u32) effects pure {
       }
     }
 
+    let mut total_mass: f32 = 0.0
+    let mut tot_comp: f32 = 0.0
     for u in 0..n {
       if FactAtoms.alive[u] == u32(1) {
-        FactPprWork.prob_cur[u] = FactPprWork.prob_next[u]
+        let y = FactPprWork.prob_next[u] - tot_comp
+        let t = total_mass + y
+        tot_comp = (t - total_mass) - y
+        total_mass = t
+      }
+    }
+
+    for u in 0..n {
+      if FactAtoms.alive[u] == u32(1) and total_mass > 0.0 {
+        FactPprWork.prob_cur[u] = FactPprWork.prob_next[u] / total_mass
       } else {
         FactPprWork.prob_cur[u] = 0.0
       }

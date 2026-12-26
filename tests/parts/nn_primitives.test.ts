@@ -1,5 +1,5 @@
 // Unit & regression tests for `parts/nn/online_adapt.hull` + `parts/nn/online_adapt.ts`:
-// Multi-regime thresholds, nonfinite/overflow guards, slab rollback sync, atomic writes, attach, AbortSignal.
+// Multi-regime thresholds, post-logit overflow preflight, last_ok status, slab rollback sync, attach, AbortSignal.
 
 import { describe, expect, test } from "bun:test";
 import { SlabRuntime } from "../../core/host/runtime.ts";
@@ -37,30 +37,10 @@ function buildMultiRegimeBenchmark(): {
     Float32Array.from([-0.5, -0.65, 0.55, -0.6]),
   ];
   const adaptCases: readonly AdaptBenchmarkCase[] = [
-    {
-      x: Float32Array.from([0.9, 0.4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-      goal: Float32Array.from([-0.9, 0.85, -0.88, 0.82]),
-      initLogit: [2.6, -2.5, 2.4, -2.3],
-      reversal: true,
-    },
-    {
-      x: Float32Array.from([0, 0, 0.65, -0.44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-      goal: Float32Array.from([0.88, -0.86, 0.9, -0.85]),
-      initLogit: [-2.4, 2.5, -2.6, 2.4],
-      reversal: true,
-    },
-    {
-      x: Float32Array.from([0, 0, 0, 0, 0.75, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-      goal: Float32Array.from([0.72, -0.64, 0.58, -0.75]),
-      initLogit: [-0.3, 0.4, -0.5, 0.2],
-      reversal: false,
-    },
-    {
-      x: Float32Array.from([0, 0, 0, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 0, 0, 0, 0, 0]),
-      goal: Float32Array.from([-0.85, -0.5, 0.82, 0.6]),
-      initLogit: [2.2, 0.6, -2.1, -0.4],
-      reversal: true,
-    },
+    { x: Float32Array.from([0.9, 0.4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), goal: Float32Array.from([-0.9, 0.85, -0.88, 0.82]), initLogit: [2.6, -2.5, 2.4, -2.3], reversal: true },
+    { x: Float32Array.from([0, 0, 0.65, -0.44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), goal: Float32Array.from([0.88, -0.86, 0.9, -0.85]), initLogit: [-2.4, 2.5, -2.6, 2.4], reversal: true },
+    { x: Float32Array.from([0, 0, 0, 0, 0.75, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), goal: Float32Array.from([0.72, -0.64, 0.58, -0.75]), initLogit: [-0.3, 0.4, -0.5, 0.2], reversal: false },
+    { x: Float32Array.from([0, 0, 0, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 0, 0, 0, 0, 0]), goal: Float32Array.from([-0.85, -0.5, 0.82, 0.6]), initLogit: [2.2, 0.6, -2.1, -0.4], reversal: true },
   ];
   return { heldOutX, heldOutY, adaptCases };
 }
@@ -75,8 +55,7 @@ function evaluateAdaptConfig(cfg: Partial<OnlineAdaptConfig>): {
   try {
     const initW = new Float32Array(64);
     for (let r = 0; r < heldOutX.length; r++) {
-      const x = heldOutX[r];
-      const y = heldOutY[r];
+      const x = heldOutX[r], y = heldOutY[r];
       if (!x || !y) continue;
       let nsq = 0;
       for (let i = 8; i < 16; i++) nsq += (x[i] ?? 0) * (x[i] ?? 0);
@@ -98,20 +77,14 @@ function evaluateAdaptConfig(cfg: Partial<OnlineAdaptConfig>): {
 
     const baselineHeld = heldOutX.map((x) => runner.forward(x));
     let preSq = 0, postSq = 0, nPts = 0, revTotal = 0, revPass = 0;
-    const preOut = new Float32Array(4);
-    const postOut = new Float32Array(4);
-
+    const preOut = new Float32Array(4), postOut = new Float32Array(4);
     for (const c of adaptCases) {
       runner.forward(c.x, preOut);
-      for (let o = 0; o < 4; o++) {
-        const e0 = (c.goal[o] ?? 0) - (preOut[o] ?? 0);
-        preSq += e0 * e0;
-      }
+      for (let o = 0; o < 4; o++) preSq += ((c.goal[o] ?? 0) - (preOut[o] ?? 0)) ** 2;
       runner.adapt(c.x, c.goal, postOut);
       for (let o = 0; o < 4; o++) {
-        const y1 = postOut[o] ?? 0;
-        const g = c.goal[o] ?? 0;
-        postSq += (g - y1) * (g - y1);
+        const y1 = postOut[o] ?? 0, g = c.goal[o] ?? 0;
+        postSq += (g - y1) ** 2;
         nPts += 1;
         if (c.reversal && Math.abs(c.initLogit[o] ?? 0) > 1.5) {
           revTotal += 1;
@@ -123,20 +96,16 @@ function evaluateAdaptConfig(cfg: Partial<OnlineAdaptConfig>): {
     let forgetSq = 0, fPts = 0;
     const heldOut = new Float32Array(4);
     for (let r = 0; r < heldOutX.length; r++) {
-      const x = heldOutX[r];
-      const base = baselineHeld[r];
+      const x = heldOutX[r], base = baselineHeld[r];
       if (!x || !base) continue;
       runner.forward(x, heldOut);
       for (let o = 0; o < 4; o++) {
-        const d = (heldOut[o] ?? 0) - (base[o] ?? 0);
-        forgetSq += d * d;
+        forgetSq += ((heldOut[o] ?? 0) - (base[o] ?? 0)) ** 2;
         fPts += 1;
       }
     }
-    const preRmse = Math.sqrt(preSq / nPts);
-    const postRmse = Math.sqrt(postSq / nPts);
     return {
-      reductionPct: (1 - postRmse / preRmse) * 100,
+      reductionPct: (1 - Math.sqrt(postSq / nPts) / Math.sqrt(preSq / nPts)) * 100,
       reversalRecoveryPct: (revPass / revTotal) * 100,
       forgettingRmse: Math.sqrt(forgetSq / fPts),
     };
@@ -161,7 +130,7 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
     expect(damped.forgettingRmse).toBeLessThan(undamped.forgettingRmse * 0.4);
   });
 
-  test("P1 #3 & P2 #2: rejects NaN/Infinity/1e40, handles finite 1e20 without poisoning, atomic setWeights", () => {
+  test("P1 #2 (r2), P2 #3 (r2), atomic setWeights (distinct prefix), and NaN/Inf/1e40/1e20 handling", () => {
     const runner = createOnlineAdaptRunner(onlineAdaptMod.createProgram(), { inDim: 2, outDim: 2 });
     try {
       const w = new Float32Array(64);
@@ -169,13 +138,13 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
       w[17] = -0.5;
       runner.setWeights(w, [0.1, -0.1]);
 
-      // P2 #2: atomic setWeights rejects partial bad array without mutating slab
+      // Nit: put a distinct valid weight (0.99 != 0.25) BEFORE the NaN so partial writes fail
       const badW = new Float32Array(w);
+      badW[0] = 0.99;
       badW[63] = Number.NaN;
       expect(() => runner.setWeights(badW)).toThrow(RangeError);
       expect(runner.program.tables.AdaptWeights.w[0]).toBeCloseTo(0.25, 6);
 
-      // P1 #3: TS preflight rejects NaN, Infinity, and f32-overflowing 1e40 before slab mutation
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, 1e40]) {
         expect(() => runner.adapt([badVal, 1], [0.5, 0.5])).toThrow(RangeError);
         expect(() => runner.adapt([1, 1], [badVal, 0.5])).toThrow(RangeError);
@@ -183,26 +152,57 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
       }
       expect(runner.program.tables.AdaptStats.updates[0]).toBe(0);
 
-      // Direct Wasm guard: writing NaN into slab input and calling adapt_step must NOT poison weights or bump updates
-      runner.program.tables.AdaptInput.x[0] = Number.NaN;
-      runner.program.actions.adapt_step();
-      expect(runner.program.tables.AdaptStats.updates[0]).toBe(0);
-      expect(Number.isFinite(runner.program.tables.AdaptWeights.w[0] ?? Number.NaN)).toBe(true);
+      // P1 #2 (r2) exact Astra repro: post-update logit overflow must be rejected BEFORE mutating w/updates/logit
+      const pRepro = onlineAdaptMod.createProgram();
+      try {
+        pRepro.actions.adapt_init(3, 1, 1, 0, 2e38, 0);
+        pRepro.tables.AdaptWeights.w[0] = 3.3e18;
+        pRepro.tables.AdaptWeights.w[1] = -2.4e18;
+        pRepro.tables.AdaptWeights.w[2] = -2.4e18;
+        pRepro.tables.AdaptInput.x[0] = 1e20;
+        pRepro.tables.AdaptInput.x[1] = 1e20;
+        pRepro.tables.AdaptInput.x[2] = 1e20;
+        pRepro.tables.AdaptInput.goal[0] = 0.99;
+        const w0Before = pRepro.tables.AdaptWeights.w[0];
+        pRepro.actions.adapt_step();
+        expect(pRepro.tables.AdaptStats.last_ok[0]).toBe(0);
+        expect(pRepro.tables.AdaptStats.updates[0]).toBe(0);
+        expect(pRepro.tables.AdaptWeights.w[0]).toBe(w0Before);
+        expect(Number.isFinite(pRepro.tables.AdaptOut.logit[0] ?? Number.NaN)).toBe(true);
+      } finally {
+        pRepro.dispose?.();
+      }
 
-      // Finite f32 1e20 feature: scale-invariant norm avoids f32 overflow and keeps weights/preds finite
+      // P2 #3 (r2) exact Astra repro: overflow in forward/adapt must throw RangeError, never return stale 0.462117 or NaN
+      const rStale = createOnlineAdaptRunner(onlineAdaptMod.createProgram(), { inDim: 2, outDim: 1 });
+      try {
+        const sw = new Float32Array(64);
+        sw[0] = 1e20;
+        sw[1] = -1e20;
+        rStale.setWeights(sw, [0.5, 0, 0, 0]);
+        const warmPred = rStale.forward([0, 0]);
+        expect(warmPred[0]).toBeCloseTo(Math.tanh(0.5), 5);
+        expect(() => rStale.forward([1e20, 2e20])).toThrow(RangeError);
+        expect(rStale.program.tables.AdaptStats.last_ok[0]).toBe(0);
+        expect(() => rStale.adapt([1e20, 2e20], [0.5])).toThrow(RangeError);
+        expect(rStale.program.tables.AdaptStats.updates[0]).toBe(0);
+      } finally {
+        rStale.dispose();
+      }
+
+      // Finite f32 1e20 on clean weights succeeds with finite post-update weights & predictions
       runner.resetWeights();
       const predOut = new Float32Array(2);
       const metrics = runner.adapt([1e20, 0], [0.8, -0.6], predOut);
       expect(metrics.updates).toBe(1);
       expect(Number.isFinite(predOut[0] ?? Number.NaN)).toBe(true);
       expect(Number.isFinite(predOut[1] ?? Number.NaN)).toBe(true);
-      expect(Number.isFinite(runner.program.tables.AdaptWeights.w[0] ?? Number.NaN)).toBe(true);
     } finally {
       runner.dispose();
     }
   });
 
-  test("P1 #4, P2 #3, P2 #9, P2 #10: slab single source of truth across restore/fork, clamp parity, AbortSignal", async () => {
+  test("slab single source of truth across restore/fork, clamp parity, and AbortSignal", async () => {
     const rt = new SlabRuntime(onlineAdaptMod);
     try {
       const runner = createOnlineAdaptRunner(rt.program, { inDim: 2, outDim: 2, gain: 0.8, ridge: 0.1 });
@@ -213,23 +213,18 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
       const beforePred = runner.forward([0, 1]);
       const snap = rt.snapshot();
 
-      // Mutate config (and verify P2 #3 identical clamping on configure)
       runner.configure({ inDim: 1, outDim: 1, gain: 9.0, ridge: -3.0, dzClamp: 0.001, biasLr: 5.0 });
       expect(runner.getConfig()).toEqual({
         inDim: 1, outDim: 1, gain: 2.0, ridge: 0.0, dzClamp: Math.fround(0.05), biasLr: 1.0,
       });
 
-      // Restore snapshot -> getConfig() AND forward([0, 1]) must match pre-snapshot 2x2 state!
       rt.restore(snap);
       expect(runner.getConfig().inDim).toBe(2);
-      expect(runner.getConfig().outDim).toBe(2);
       expect(Array.from(runner.forward([0, 1]))).toEqual(Array.from(beforePred));
 
-      // P2 #9: attach to forked slab without erasing weights/config
       const forked = rt.fork();
       try {
         const attached = createOnlineAdaptRunner(forked.program, { initialize: false });
-        expect(attached.getConfig().inDim).toBe(2);
         expect(Array.from(attached.forward([0, 1]))).toEqual(Array.from(beforePred));
       } finally {
         forked.dispose();

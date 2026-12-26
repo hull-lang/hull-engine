@@ -95,8 +95,13 @@ export function buildValidatedCsr(
 ): ValidatedCsr {
   const buckets: Map<number, number>[] = Array.from({ length: numAtoms }, () => new Map());
   for (let idx = 0; idx < edges.length; idx++) {
+    if (!(idx in edges)) {
+      throw new RangeError(`edges[${idx}] is a sparse hole; provide a dense edge array`);
+    }
     const edge = edges[idx];
-    if (!edge) continue;
+    if (edge === undefined || edge === null) {
+      throw new RangeError(`edges[${idx}] must be a defined edge object`);
+    }
     const src = assertAtomIdx(edge.src, numAtoms, `edges[${idx}].src`);
     const dst = assertAtomIdx(edge.dst, numAtoms, `edges[${idx}].dst`);
     const w = assertPositiveFiniteF32(edge.weight ?? 1.0, `edges[${idx}].weight`);

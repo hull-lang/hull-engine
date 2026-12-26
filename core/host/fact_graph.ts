@@ -264,8 +264,9 @@ export function createFactGraphHost(
       const steps = opts?.steps ?? 5;
       const topK = opts?.topK;
 
-      if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
-        throw new RangeError(`alpha must be finite in (0, 1) (got ${alpha})`);
+      const alphaF32 = Math.fround(alpha);
+      if (!Number.isFinite(alpha) || !Number.isFinite(alphaF32) || alphaF32 <= 0 || alphaF32 >= 1) {
+        throw new RangeError(`alpha must be a finite float32 in (0, 1) (got ${alpha})`);
       }
       if (!Number.isInteger(steps) || steps < 1 || steps > 64) {
         throw new RangeError(`steps must be an integer in [1, 64] (got ${steps})`);
@@ -276,8 +277,13 @@ export function createFactGraphHost(
 
       const validatedSeeds: { readonly atomIdx: number; readonly score: number }[] = [];
       for (let i = 0; i < seeds.length; i++) {
+        if (!(i in seeds)) {
+          throw new RangeError(`seeds[${i}] is a sparse hole; provide a dense seed array`);
+        }
         const s = seeds[i];
-        if (!s) continue;
+        if (s === undefined || s === null) {
+          throw new RangeError(`seeds[${i}] must be a defined seed object`);
+        }
         validatedSeeds.push({
           atomIdx: assertAtomIdx(s.atomIdx, n, `seeds[${i}].atomIdx`),
           score: assertPositiveFiniteF32(s.score, `seeds[${i}].score`),

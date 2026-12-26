@@ -1,6 +1,6 @@
 // Pure Hull Damped Logit-Space Kaczmarz / Gauss-Newton Online Adaptation Head (up to 16 -> 4).
 // Uses native Hull 0.12.0 `tanh()` and exact `atanh(g) = 0.5 * log((1 + g) / (1 - g))`
-// with scale-invariant norm handling, nonfinite guards, and shared config clamping.
+// with scale-invariant norm handling, pre-commit post-logit finiteness proofs, and `last_ok` status.
 
 @budget(hull_kb: 16, tables: 5)
 
@@ -34,6 +34,7 @@ hull AdaptStats[1] {
   updates: u32
   last_norm_sq: f32
   last_mse: f32
+  last_ok: u32
 }
 
 @shared
@@ -104,6 +105,7 @@ pub action adapt_init(
   AdaptStats.updates[0] = u32(0)
   AdaptStats.last_norm_sq[0] = 0.0
   AdaptStats.last_mse[0] = 0.0
+  AdaptStats.last_ok[0] = u32(1)
 }
 
 pub action adapt_reset_weights() effects pure {
@@ -124,6 +126,7 @@ pub action adapt_reset_weights() effects pure {
   AdaptStats.updates[0] = u32(0)
   AdaptStats.last_norm_sq[0] = 0.0
   AdaptStats.last_mse[0] = 0.0
+  AdaptStats.last_ok[0] = u32(1)
 }
 
 pub action adapt_forward() effects pure {
@@ -131,10 +134,41 @@ pub action adapt_forward() effects pure {
   AdaptWeights.len = u32(1)
   AdaptInput.len = u32(1)
   AdaptOut.len = u32(1)
+  AdaptStats.len = u32(1)
 
+  AdaptStats.last_ok[0] = u32(0)
   let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
   let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
 
+  // Pass 1: preflight inputs, weights, running partial sums, and logits before touching AdaptOut
+  for i in 0..d {
+    if not is_finite_f32(AdaptInput.x[i]) {
+      return
+    }
+  }
+  for o in 0..m {
+    let row = o * 16
+    let mut acc: f32 = AdaptWeights.b[o]
+    if not is_finite_f32(acc) {
+      return
+    }
+    for i in 0..d {
+      let wi = AdaptWeights.w[row + i]
+      if not is_finite_f32(wi) {
+        return
+      }
+      let prod = wi * AdaptInput.x[i]
+      if not is_finite_f32(prod) {
+        return
+      }
+      acc += prod
+      if not is_finite_f32(acc) {
+        return
+      }
+    }
+  }
+
+  // Pass 2: commit finite logits & predictions
   for o in 0..m {
     let row = o * 16
     let mut acc: f32 = AdaptWeights.b[o]
@@ -144,6 +178,7 @@ pub action adapt_forward() effects pure {
     AdaptOut.logit[o] = acc
     AdaptOut.pred[o] = tanh(acc)
   }
+  AdaptStats.last_ok[0] = u32(1)
 }
 
 pub action adapt_step() effects pure {
@@ -153,6 +188,7 @@ pub action adapt_step() effects pure {
   AdaptOut.len = u32(1)
   AdaptStats.len = u32(1)
 
+  AdaptStats.last_ok[0] = u32(0)
   let d: i32 = i32(clamp(AdaptConfig.in_dim[0], u32(1), u32(16)))
   let m: i32 = i32(clamp(AdaptConfig.out_dim[0], u32(1), u32(4)))
   let raw_gain = AdaptConfig.gain[0]
@@ -201,7 +237,7 @@ pub action adapt_step() effects pure {
   let inv_s: f32 = 1.0 / scale
   let mut scaled_norm_sq: f32 = 0.0
   for i in 0..d {
-    let u = AdaptInput.x[i] * inv_s
+    let u = AdaptInput.x[i] / scale
     scaled_norm_sq += u * u
   }
   let inv_s_sq = inv_s * inv_s
@@ -210,28 +246,41 @@ pub action adapt_step() effects pure {
     return
   }
 
-  // Pass 1: verify all pre-update logits and candidate weight updates remain finite
+  // Pass 1: verify all pre-update logits, candidate weights, AND candidate post-update logits
   for o in 0..m {
     let row = o * 16
     let mut z0: f32 = AdaptWeights.b[o]
     for i in 0..d {
-      z0 += AdaptWeights.w[row + i] * AdaptInput.x[i]
-    }
-    if not is_finite_f32(z0) {
-      return
+      let prod0 = AdaptWeights.w[row + i] * AdaptInput.x[i]
+      if not is_finite_f32(prod0) {
+        return
+      }
+      z0 += prod0
+      if not is_finite_f32(z0) {
+        return
+      }
     }
     let g = clamp(AdaptInput.goal[o], -0.999, 0.999)
     let z_target = atanh_clamped(g)
     let dz = clamp(z_target - z0, -dz_max, dz_max)
     let coeff = (gain * dz) / scaled_denom
     let step_u = coeff * inv_s
-    let db = step_u * inv_s * b_lr
-    if not is_finite_f32(dz) or not is_finite_f32(step_u) or not is_finite_f32(AdaptWeights.b[o] + db) {
+    let b_cand = AdaptWeights.b[o] + (step_u * inv_s) * b_lr
+    if not is_finite_f32(dz) or not is_finite_f32(step_u) or not is_finite_f32(b_cand) {
       return
     }
+    let mut z1_cand: f32 = b_cand
     for i in 0..d {
-      let dw = step_u * (AdaptInput.x[i] * inv_s)
-      if not is_finite_f32(AdaptWeights.w[row + i] + dw) {
+      let w_cand = AdaptWeights.w[row + i] + step_u * (AdaptInput.x[i] / scale)
+      if not is_finite_f32(w_cand) {
+        return
+      }
+      let prod1 = w_cand * AdaptInput.x[i]
+      if not is_finite_f32(prod1) {
+        return
+      }
+      z1_cand += prod1
+      if not is_finite_f32(z1_cand) {
         return
       }
     }
@@ -259,7 +308,7 @@ pub action adapt_step() effects pure {
     AdaptOut.last_step[o] = step_raw
 
     for i in 0..d {
-      AdaptWeights.w[row + i] += step_u * (AdaptInput.x[i] * inv_s)
+      AdaptWeights.w[row + i] += step_u * (AdaptInput.x[i] / scale)
     }
     AdaptWeights.b[o] += step_raw * b_lr
 
@@ -279,4 +328,5 @@ pub action adapt_step() effects pure {
   }
   AdaptStats.last_mse[0] = mse_sum / f32(m)
   AdaptStats.updates[0] += u32(1)
+  AdaptStats.last_ok[0] = u32(1)
 }

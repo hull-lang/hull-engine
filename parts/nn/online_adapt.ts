@@ -62,6 +62,7 @@ export interface OnlineAdaptProgramLike {
       readonly updates: Uint32Array;
       readonly last_norm_sq: Float32Array;
       readonly last_mse: Float32Array;
+      readonly last_ok: Uint32Array;
     };
   };
   readonly actions: {
@@ -241,6 +242,9 @@ export function createOnlineAdaptRunner(
       const feat = preflightFeatures(x, cfg.inDim);
       commitFeatures(feat);
       program.actions.adapt_forward();
+      if ((statsTbl.last_ok[0] ?? 0) !== 1) {
+        throw new RangeError("adapt_forward rejected: non-finite intermediate or float32 overflow");
+      }
       const dst = outPred ?? new Float32Array(cfg.outDim);
       for (let o = 0; o < cfg.outDim; o++) dst[o] = outTbl.pred[o] ?? 0;
       return dst;
@@ -259,6 +263,9 @@ export function createOnlineAdaptRunner(
       commitFeatures(feat);
       for (let o = 0; o < cfg.outDim; o++) inTbl.goal[o] = goals[o] ?? 0;
       program.actions.adapt_step();
+      if ((statsTbl.last_ok[0] ?? 0) !== 1) {
+        throw new RangeError("adapt_step rejected: non-finite intermediate or float32 overflow");
+      }
       if (outPred !== undefined) {
         for (let o = 0; o < cfg.outDim; o++) outPred[o] = outTbl.pred[o] ?? 0;
       }

@@ -1,6 +1,6 @@
 // Pure Hull Reduction-Free DyT (tanh(alpha * x)) + Rank-1 Householder Orthogonal Cell (O(k), k <= 16).
-// Applies scale-invariant H = I - beta * u u^T / ||u||^2 (u = v / max_abs(v)) in O(k)
-// with zero k x k matrix materialization and elementwise reduction-free DyT activation.
+// Applies scale-invariant H = I - beta * u u^T / ||u||^2 via direct division u = v / max_abs(v)
+// (safe across subnormal 1e-39 through 1e20) with elementwise reduction-free DyT activation.
 
 @budget(hull_kb: 16, tables: 4)
 
@@ -60,8 +60,8 @@ pub action ortho_init(dim: u32, alpha: f32, beta: f32) effects pure {
 }
 
 // Pure O(k) scale-invariant rank-1 Householder reflection:
-//   u = v / max_abs(v),  h <- (I - beta * u u^T / ||u||^2) h.
-// When max_abs(v) == 0.0, acts as identity. When beta = 2.0, conserves ||h||_2 exactly.
+//   u[i] = v[i] / max_abs(v),  h <- (I - beta * u u^T / ||u||^2) h.
+// Uses direct division (never 1 / max_abs) so subnormal v (e.g. 1e-39) never overflows to Inf.
 pub action apply_householder_step() effects pure {
   OrthoConfig.len = u32(1)
   OrthoParams.len = u32(1)
@@ -80,11 +80,10 @@ pub action apply_householder_step() effects pure {
   }
 
   if max_abs > 0.0 {
-    let inv_max = 1.0 / max_abs
     let mut uu: f32 = 0.0
     let mut uh: f32 = 0.0
     for i in 0..k {
-      let ui = OrthoParams.v[i] * inv_max
+      let ui = OrthoParams.v[i] / max_abs
       uu += ui * ui
       uh += ui * OrthoState.h[i]
     }
@@ -97,7 +96,7 @@ pub action apply_householder_step() effects pure {
     if uu > 0.0 {
       let scale = (beta * uh) / uu
       for i in 0..k {
-        let ui = OrthoParams.v[i] * inv_max
+        let ui = OrthoParams.v[i] / max_abs
         OrthoState.h[i] = OrthoState.h[i] - scale * ui
       }
     }
@@ -135,14 +134,12 @@ pub action step_dyt_ortho_cell() effects pure {
     }
   }
 
-  let mut inv_max: f32 = 0.0
   let mut scale: f32 = 0.0
   if max_abs > 0.0 {
-    inv_max = 1.0 / max_abs
     let mut uu: f32 = 0.0
     let mut uh: f32 = 0.0
     for i in 0..k {
-      let ui = OrthoParams.v[i] * inv_max
+      let ui = OrthoParams.v[i] / max_abs
       uu += ui * ui
       uh += ui * OrthoState.h[i]
     }
@@ -161,7 +158,11 @@ pub action step_dyt_ortho_cell() effects pure {
 
   let mut h_norm_sq: f32 = 0.0
   for i in 0..k {
-    let ui = OrthoParams.v[i] * inv_max
+    let ui: f32 = if max_abs > 0.0 {
+      OrthoParams.v[i] / max_abs
+    } else {
+      0.0
+    }
     let h_rot = OrthoState.h[i] - scale * ui
     let pre = h_rot + OrthoParams.w_in[i] * OrthoState.x[i] + OrthoParams.b_in[i]
     let h_next = dyt_scalar(pre, alpha, OrthoParams.gamma[i], OrthoParams.shift[i])

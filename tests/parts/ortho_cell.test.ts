@@ -39,10 +39,10 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
     }
   });
 
-  test("P2 #1 & P2 #2: scale invariance ([1e-7, 0] and [1e20, 0] -> [-1, 2]), zero identity, atomic writes", () => {
+  test("P2 #1 & #4: scale invariance ([1e-39, 0], [1e-7, 0], [1e20, 0] -> [-1, 2]), DyT subnormal safety, atomic writes", () => {
     const runner = createOrthoCellRunner(orthoCellMod.createProgram(), { dim: 2, alpha: 1.0, beta: 2.0 });
     try {
-      for (const v of [[1e-7, 0], [1e20, 0]]) {
+      for (const v of [[1e-39, 0], [1e-7, 0], [1e20, 0]]) {
         runner.setState([1, 2]);
         runner.applyHouseholder(v);
         const h = runner.readState();
@@ -50,12 +50,21 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
         expect(h[1]).toBeCloseTo(2, 5);
       }
 
+      // P2 #4: subnormal v=[1e-39, 0] in stepDyT produces finite non-NaN output
+      runner.setState([1, 2]);
+      runner.stepDyT([0, 0], [1e-39, 0]);
+      const dytSub = runner.readState();
+      expect(Number.isFinite(dytSub[0] ?? Number.NaN)).toBe(true);
+      expect(Number.isFinite(dytSub[1] ?? Number.NaN)).toBe(true);
+      expect(dytSub[0]).toBeCloseTo(Math.tanh(-1), 5);
+      expect(dytSub[1]).toBeCloseTo(Math.tanh(2), 5);
+
       // Exact zero vector acts as identity
       runner.setState([1, 2]);
       runner.applyHouseholder([0, 0]);
       expect(Array.from(runner.readState())).toEqual([1, 2]);
 
-      // P2 #2: atomic setState rejects [4, NaN] leaving [1, 2] untouched
+      // Atomic setState rejects [4, NaN] leaving [1, 2] untouched
       expect(() => runner.setState([4, Number.NaN])).toThrow(RangeError);
       expect(Array.from(runner.readState())).toEqual([1, 2]);
       expect(() => runner.setInputAffine([2, 1e40])).toThrow(RangeError);
