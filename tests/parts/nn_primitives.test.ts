@@ -233,7 +233,23 @@ describe("parts/nn/online_adapt (Damped Logit-Space Kaczmarz)", () => {
       w[17] = -0.6;
       runner.setWeights(w, [0.05, -0.05]);
       const beforePred = runner.forward([0, 1]);
+      const beforeHash = rt.program.actions.hull_slab_hash();
       const snap = rt.snapshot();
+      // @ephemeral AdaptScratch mutations and repeated rejected updates must not alter authoritative hull_slab_hash()
+      const wOvf = new Float32Array(64);
+      wOvf[0] = 1e20;
+      wOvf[1] = -1e20;
+      runner.setWeights(wOvf, [0.5, 0]);
+      rt.program.tables.AdaptInput.x.set([1e20, 2e20]);
+      rt.program.tables.AdaptStats.last_ok[0] = 0;
+      const hashBeforeReject = rt.program.actions.hull_slab_hash();
+      rt.program.actions.adapt_step();
+      expect(rt.program.tables.AdaptStats.last_ok[0]).toBe(0);
+      expect(rt.program.actions.hull_slab_hash()).toBe(hashBeforeReject);
+      rt.program.tables.AdaptScratch.cand_w[0] = 12345.0;
+      expect(rt.program.actions.hull_slab_hash()).toBe(hashBeforeReject);
+      rt.restore(snap);
+      expect(rt.program.actions.hull_slab_hash()).toBe(beforeHash);
 
       runner.configure({ inDim: 1, outDim: 1, gain: 9.0, ridge: -3.0, dzClamp: 0.001, biasLr: 5.0 });
       expect(runner.getConfig()).toEqual({

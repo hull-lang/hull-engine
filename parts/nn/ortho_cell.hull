@@ -72,23 +72,23 @@ pub action apply_householder_step() effects pure {
   let beta = OrthoConfig.beta[0]
 
   let mut max_v: f32 = 0.0
-  let mut max_h: f32 = 0.0
   for i in 0..k {
     let av = abs(OrthoParams.v[i])
     if av > max_v {
       max_v = av
     }
-    let ah = abs(OrthoState.h[i])
-    if ah > max_h {
-      max_h = ah
-    }
   }
 
   if max_v > 0.0 {
     let mut uu: f32 = 0.0
+    let mut max_uh: f32 = 0.0
     for i in 0..k {
       let ui = OrthoParams.v[i] / max_v
       uu += ui * ui
+      let auh = abs(ui * OrthoState.h[i])
+      if auh > max_uh {
+        max_uh = auh
+      }
     }
     let raw_vv = (max_v * uu) * max_v
     OrthoStats.last_v_norm_sq[0] = if (raw_vv - raw_vv) == 0.0 {
@@ -96,16 +96,16 @@ pub action apply_householder_step() effects pure {
     } else {
       340282346638528859811704183484516925440.0
     }
-    if uu > 0.0 and max_h > 0.0 {
+    if uu > 0.0 and max_uh > 0.0 {
       let mut uh_scaled: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += ui * (OrthoState.h[i] / max_h)
+        uh_scaled += (ui * OrthoState.h[i]) / max_uh
       }
       let half_coeff = ((0.5 * beta) / uu) * uh_scaled
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        let half_delta = (half_coeff * ui) * max_h
+        let half_delta = (half_coeff * ui) * max_uh
         OrthoState.h[i] = (OrthoState.h[i] - half_delta) - half_delta
       }
     }
@@ -140,24 +140,24 @@ pub action step_dyt_ortho_cell() effects pure {
   let beta = OrthoConfig.beta[0]
 
   let mut max_v: f32 = 0.0
-  let mut max_h: f32 = 0.0
   for i in 0..k {
     let av = abs(OrthoParams.v[i])
     if av > max_v {
       max_v = av
     }
-    let ah = abs(OrthoState.h[i])
-    if ah > max_h {
-      max_h = ah
-    }
   }
 
   let mut half_coeff: f32 = 0.0
+  let mut max_uh: f32 = 0.0
   if max_v > 0.0 {
     let mut uu: f32 = 0.0
     for i in 0..k {
       let ui = OrthoParams.v[i] / max_v
       uu += ui * ui
+      let auh = abs(ui * OrthoState.h[i])
+      if auh > max_uh {
+        max_uh = auh
+      }
     }
     let raw_vv = (max_v * uu) * max_v
     OrthoStats.last_v_norm_sq[0] = if (raw_vv - raw_vv) == 0.0 {
@@ -165,11 +165,11 @@ pub action step_dyt_ortho_cell() effects pure {
     } else {
       340282346638528859811704183484516925440.0
     }
-    if uu > 0.0 and max_h > 0.0 {
+    if uu > 0.0 and max_uh > 0.0 {
       let mut uh_scaled: f32 = 0.0
       for i in 0..k {
         let ui = OrthoParams.v[i] / max_v
-        uh_scaled += ui * (OrthoState.h[i] / max_h)
+        uh_scaled += (ui * OrthoState.h[i]) / max_uh
       }
       half_coeff = ((0.5 * beta) / uu) * uh_scaled
     }
@@ -184,7 +184,7 @@ pub action step_dyt_ortho_cell() effects pure {
     } else {
       0.0
     }
-    let half_delta = (half_coeff * ui) * max_h
+    let half_delta = (half_coeff * ui) * max_uh
     let h_rot = (OrthoState.h[i] - half_delta) - half_delta
     let pre = h_rot + OrthoParams.w_in[i] * OrthoState.x[i] + OrthoParams.b_in[i]
     let h_next = dyt_scalar(pre, alpha, OrthoParams.gamma[i], OrthoParams.shift[i])

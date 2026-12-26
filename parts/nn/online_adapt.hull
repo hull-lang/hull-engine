@@ -37,7 +37,7 @@ hull AdaptStats[1] {
   last_ok: u32
 }
 
-hull AdaptScratch[1] {
+@ephemeral hull AdaptScratch[1] {
   cand_w: [64]f32
   cand_b: [4]f32
   cand_logit: [4]f32

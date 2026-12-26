@@ -127,14 +127,12 @@ export function parseWgslCostReport(jsonText: string, budget?: WgslCostBudget): 
     throw new Error("Invalid hull --wgsl --json: missing required 'entry_point_list' array");
   }
   const violations: WgslBudgetViolation[] = [];
-  if (parsed["entry_points"] !== undefined) {
-    const epCount = requireNonNegInt(parsed, "entry_points", "root");
-    if (epCount !== parsed["entry_point_list"].length) {
-      violations.push({
-        kind: "missing_cost", entryPoint: file, actual: parsed["entry_point_list"].length, limit: epCount,
-        message: `entry_points=${epCount} does not match entry_point_list.length=${parsed["entry_point_list"].length}`,
-      });
-    }
+  const epCount = requireNonNegInt(parsed, "entry_points", "root");
+  if (epCount !== parsed["entry_point_list"].length) {
+    violations.push({
+      kind: "missing_cost", entryPoint: file, actual: parsed["entry_point_list"].length, limit: epCount,
+      message: `entry_points=${epCount} does not match entry_point_list.length=${parsed["entry_point_list"].length}`,
+    });
   }
   const computeNames = new Set(computeCosts.map((c) => c.name));
   const fragNames = new Set(fragCosts.map((f) => f.name));

@@ -142,6 +142,11 @@ describe("core/host/bench parseWgslCostReport (live Hull 0.12 --wgsl --json)", (
       ).toThrow();
       expect(() =>
         parseWgslCostReport(
+          JSON.stringify({ ok: true, file: "no_count.wgsl", entry_point_list: [], compute_costs: [], frag_costs: [], diagnostics: [] }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseWgslCostReport(
           JSON.stringify({
             ok: true, file: "neg_ep.wgsl", entry_points: -1, entry_point_list: [],
             compute_costs: [], frag_costs: [], diagnostics: [],

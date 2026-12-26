@@ -225,6 +225,10 @@ describe("core/fact_graph (Deterministic Zero-Forgetting SoA CSR Fact-Graph)", (
       for (let i = 0; i < cHits.length; i++) {
         expect(Math.abs((tHits[i]?.score ?? 0) - (cHits[i]?.score ?? 0))).toBeLessThan(1e-5);
       }
+      // Tombstoned 2e38 seed must not crush a live 1e-8 seed during maxSeed rescaling
+      const extremeHits = tombHost.runPpr([{ atomIdx: 0, score: 1e-8 }, { atomIdx: 3, score: 2e38 }], { alpha: 0.85, steps: 12 });
+      expect(extremeHits.map((h) => h.atomIdx)).toEqual(cHits.map((h) => h.atomIdx));
+      expect(Math.abs(extremeHits.reduce((s, h) => s + h.score, 0) - 1.0)).toBeLessThan(1e-5);
     } finally {
       tombHost.dispose();
       cleanHost.dispose();

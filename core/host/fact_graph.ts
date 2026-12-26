@@ -286,7 +286,9 @@ export function createFactGraphHost(
         }
         const atomIdx = assertAtomIdx(s.atomIdx, n, `seeds[${i}].atomIdx`);
         const score = assertPositiveFiniteF32(s.score, `seeds[${i}].score`);
-        seedSums.set(atomIdx, (seedSums.get(atomIdx) ?? 0) + score);
+        if ((atoms.alive[atomIdx] ?? 0) === 1) {
+          seedSums.set(atomIdx, (seedSums.get(atomIdx) ?? 0) + score);
+        }
       }
 
       let maxSeed = 0;

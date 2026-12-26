@@ -137,4 +137,24 @@ describe("parts/nn/ortho_cell (Elementwise DyT + O(k) Scale-Invariant Householde
     ac.abort();
     await expect(loadOrthoCellProgram(ac.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  test("preserves small reflected components alongside 2e38 orthogonal entries in Householder and DyT", () => {
+    const r = createOrthoCellRunner(orthoCellMod.createProgram(), { dim: 2, alpha: 1.0, beta: 2.0 });
+    try {
+      r.setState([2e38, 1e-8]);
+      r.applyHouseholder([0, 1]);
+      const hRef = r.readState();
+      expect(hRef[0]).toBe(Math.fround(2e38));
+      expect(Math.abs((hRef[1] ?? 0) + 1e-8)).toBeLessThan(1e-13);
+
+      r.setState([2e38, 1e-8]);
+      r.stepDyT([0, 0], [0, 1]);
+      const hDyt = r.readState();
+      expect(Math.abs((hDyt[0] ?? 0) - 1.0)).toBeLessThan(1e-6);
+      expect(hDyt[1] ?? 0).toBeLessThan(0);
+      expect(Math.abs((hDyt[1] ?? 0) + 1e-8)).toBeLessThan(1e-13);
+    } finally {
+      r.dispose();
+    }
+  });
 });
