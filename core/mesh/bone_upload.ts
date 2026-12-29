@@ -39,13 +39,13 @@ export interface BoneMatrixUpload {
   dispose(): void;
 }
 
-/** Computes the exact Hull 0.8.0 `BoneMatsSlab` GPU byte layout for any bone capacity. */
+/** Computes the exact Hull 0.14.1 compact `gpu hull` `BoneMatsSlab` GPU byte layout for any bone capacity. */
 export function computeBoneMatsLayout(maxBones = 256): BoneMatsLayout {
   if (!Number.isInteger(maxBones) || maxBones < 1 || maxBones > 65536) {
     throw new RangeError(`maxBones must be an integer in [1, 65536], got ${maxBones}`);
   }
   const colBytes = maxBones * 16;
-  const c0Off = ALIGN_16(Math.max(8 + maxBones * 4, 16));
+  const c0Off = 16;
   const c1Off = c0Off + colBytes;
   const c2Off = c1Off + colBytes;
   const c3Off = c2Off + colBytes;

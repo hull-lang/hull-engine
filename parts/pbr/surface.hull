@@ -1,0 +1,248 @@
+// Domain-neutral First-Principles Hull PBR material and texture-bank schema.
+// Flat SoA `gpu hull` tables sized via `.config.hull` `capacities` overrides.
+//
+// PbrMaterials.mat_flags bitmask:
+//   bit 0 (1):  FLAT           - base_color / pbr_factors only
+//   bit 1 (2):  TEXTURE_ARRAY  - samples PbrTexLayers / PbrTexels slots
+//   bit 2 (4):  PROCEDURAL     - procedural checker/micro-roughness modulation
+//   bit 3 (8):  NTC            - layers baked on-load by `parts/pbr/ntc.hull`
+//   bit 4 (16): ALPHA_MASK     - discard when alpha < pbr_factors.w
+//   bit 5 (32): DOUBLE_SIDED   - flip geometric normal on back-facing fragments
+//   bit 6 (64): GLB_VCOLOR_BAKED - vertex color already includes baseColorFactor (skip double multiply)
+//
+// PbrTexLayers.layer_flags bitmask:
+//   bit 0 (1): SRGB     - decode RGB from sRGB to linear
+//   bit 1 (2): NEAREST  - point filter (pixel art / PS1) instead of bilinear
+//   bit 2 (4): CLAMP_U  - clamp U to [0, 1] instead of repeat
+//   bit 3 (8): CLAMP_V  - clamp V to [0, 1] instead of repeat
+
+gpu hull PbrMaterials[256] {
+  // Linear RGBA baseColorFactor
+  base_color: [256]Vec4
+  // x: roughness, y: metallic, z: ao_strength, w: alpha_cutoff
+  pbr_factors: [256]Vec4
+  // xyz: emissiveFactor, w: uv_scale
+  emissive_uv: [256]Vec4
+  // xy: uv_offset, z: normal_scale, w: uv_rotation (radians)
+  uv_xform: [256]Vec4
+  mat_flags: [256]u32
+  albedo_layer: [256]u32
+  normal_layer: [256]u32
+  orm_layer: [256]u32
+  emissive_layer: [256]u32
+  ntc_slot: [256]u32
+}
+
+gpu hull PbrTexLayers[256] {
+  texel_offset: [256]u32
+  tex_width: [256]u32
+  tex_height: [256]u32
+  layer_flags: [256]u32
+}
+
+gpu hull PbrTexels[262144] {
+  rgba: [262144]u32
+}
+
+@shared
+fn pbr_mat_has_flag(flags: u32, bit: u32) -> bool {
+  return (flags & bit) != u32(0)
+}
+
+@shared
+fn pbr_srgb_to_linear_ch(c: f32) -> f32 {
+  let x = clamp(c, 0.0, 1.0)
+  return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045)
+}
+
+@shared
+fn pbr_srgb_to_linear(rgb: Vec3) -> Vec3 {
+  return Vec3(
+    pbr_srgb_to_linear_ch(rgb.x),
+    pbr_srgb_to_linear_ch(rgb.y),
+    pbr_srgb_to_linear_ch(rgb.z)
+  )
+}
+
+@shared
+fn pbr_transform_uv(uv: Vec2, uv_scale: f32, uv_xform: Vec4) -> Vec2 {
+  let s = select(uv_scale, 1.0, abs(uv_scale) < 0.00001)
+  let su = uv * s
+  let rot = uv_xform.w
+  let cr = cos(rot)
+  let sr = sin(rot)
+  let ru = Vec2(su.x * cr - su.y * sr, su.x * sr + su.y * cr)
+  return ru + uv_xform.xy
+}
+
+@shared
+fn pbr_procedural_checker(uv: Vec2) -> f32 {
+  let cx = floor(uv.x * 8.0)
+  let cy = floor(uv.y * 8.0)
+  let parity = fract((cx + cy) * 0.5)
+  return select(0.84, 1.0, parity < 0.25)
+}
+
+@gpu_fn
+fn pbr_wrap_coord(v: f32, size: u32, clamp_edge: bool) -> i32 {
+  let sf = f32(size)
+  if clamp_edge {
+    return i32(clamp(floor(v), 0.0, sf - 1.0))
+  }
+  let m = v - floor(v / sf) * sf
+  return i32(clamp(floor(m), 0.0, sf - 1.0))
+}
+
+@gpu_fn
+fn pbr_fetch_texel(
+  base_off: u32,
+  w: u32,
+  h: u32,
+  ix: i32,
+  iy: i32,
+  is_srgb: bool,
+  texels: PbrTexels,
+) -> Vec4 {
+  let cx = u32(clamp(ix, 0, i32(w) - 1))
+  let cy = u32(clamp(iy, 0, i32(h) - 1))
+  let idx = min(base_off + cy * w + cx, u32(texels.cap) - u32(1))
+  let raw = unpack4x8unorm(texels.rgba[idx])
+  if is_srgb {
+    return Vec4(pbr_srgb_to_linear(raw.rgb), raw.a)
+  }
+  return raw
+}
+
+@gpu_fn
+fn pbr_sample_tex_layer(
+  uv: Vec2,
+  layer_idx: u32,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec4 {
+  let lid = min(layer_idx, u32(layers.cap) - u32(1))
+  let w = max(layers.tex_width[lid], u32(1))
+  let h = max(layers.tex_height[lid], u32(1))
+  let base_off = layers.texel_offset[lid]
+  let lflags = layers.layer_flags[lid]
+  let is_srgb = (lflags & u32(1)) != u32(0)
+  let is_nearest = (lflags & u32(2)) != u32(0)
+  let clamp_u = (lflags & u32(4)) != u32(0)
+  let clamp_v = (lflags & u32(8)) != u32(0)
+
+  let wf = f32(w)
+  let hf = f32(h)
+  if is_nearest {
+    let ix = pbr_wrap_coord(uv.x * wf, w, clamp_u)
+    let iy = pbr_wrap_coord(uv.y * hf, h, clamp_v)
+    return pbr_fetch_texel(base_off, w, h, ix, iy, is_srgb, texels)
+  }
+
+  let fx = uv.x * wf - 0.5
+  let fy = uv.y * hf - 0.5
+  let x0f = floor(fx)
+  let y0f = floor(fy)
+  let tx = fx - x0f
+  let ty = fy - y0f
+  let x0 = pbr_wrap_coord(x0f, w, clamp_u)
+  let y0 = pbr_wrap_coord(y0f, h, clamp_v)
+  let x1 = pbr_wrap_coord(x0f + 1.0, w, clamp_u)
+  let y1 = pbr_wrap_coord(y0f + 1.0, h, clamp_v)
+
+  let c00 = pbr_fetch_texel(base_off, w, h, x0, y0, is_srgb, texels)
+  let c10 = pbr_fetch_texel(base_off, w, h, x1, y0, is_srgb, texels)
+  let c01 = pbr_fetch_texel(base_off, w, h, x0, y1, is_srgb, texels)
+  let c11 = pbr_fetch_texel(base_off, w, h, x1, y1, is_srgb, texels)
+  let top = mix(c00, c10, tx)
+  let bot = mix(c01, c11, tx)
+  return mix(top, bot, ty)
+}
+
+@gpu_fn
+fn pbr_eval_albedo_alpha(
+  mat_id: u32,
+  uv: Vec2,
+  vcolor: Vec4,
+  has_vcol: f32,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec4 {
+  let mid = min(mat_id, u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mid]
+  let skip_base = (flags & u32(64)) != u32(0) and has_vcol > 0.5
+  let mut col = select(mats.base_color[mid] * vcolor, vcolor, skip_base)
+  let layer = mats.albedo_layer[mid]
+  if layer < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0)) {
+    let tex = pbr_sample_tex_layer(uv, layer, layers, texels)
+    col = col * tex
+  }
+  if (flags & u32(4)) != u32(0) {
+    let ch = pbr_procedural_checker(uv)
+    col = Vec4(col.rgb * ch, col.a)
+  }
+  return col
+}
+
+// Returns Vec4(ao, roughness, metallic, normal_scale).
+@gpu_fn
+fn pbr_eval_orm(
+  mat_id: u32,
+  uv: Vec2,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec4 {
+  let mid = min(mat_id, u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mid]
+  let pf = mats.pbr_factors[mid]
+  let mut ao: f32 = 1.0
+  let mut rough = clamp(pf.x, 0.04, 1.0)
+  let mut metal = clamp(pf.y, 0.0, 1.0)
+  let ao_strength = clamp(pf.z, 0.0, 1.0)
+  let layer = mats.orm_layer[mid]
+  if layer < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0)) {
+    let orm = pbr_sample_tex_layer(uv, layer, layers, texels)
+    ao = mix(1.0, orm.x, ao_strength)
+    rough = clamp(rough * orm.y, 0.04, 1.0)
+    metal = clamp(metal * orm.z, 0.0, 1.0)
+  }
+  return Vec4(ao, rough, metal, mats.uv_xform[mid].z)
+}
+
+@gpu_fn
+fn pbr_eval_normal_ts(
+  mat_id: u32,
+  uv: Vec2,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec3 {
+  let mid = min(mat_id, u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mid]
+  let layer = mats.normal_layer[mid]
+  if layer < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0)) {
+    let raw = pbr_sample_tex_layer(uv, layer, layers, texels)
+    return raw.xyz * 2.0 - Vec3(1.0)
+  }
+  return Vec3(0.0, 0.0, 1.0)
+}
+
+@gpu_fn
+fn pbr_eval_emissive(
+  mat_id: u32,
+  uv: Vec2,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec3 {
+  let mid = min(mat_id, u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mid]
+  let mut em = mats.emissive_uv[mid].xyz
+  let layer = mats.emissive_layer[mid]
+  if layer < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0)) {
+    let tex = pbr_sample_tex_layer(uv, layer, layers, texels)
+    em = em * tex.rgb
+  }
+  return em
+}

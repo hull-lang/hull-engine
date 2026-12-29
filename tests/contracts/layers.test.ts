@@ -165,6 +165,10 @@ describe("Repository invariants & package provenance", () => {
         "dist/types/parts/particles/render.d.ts",
         "dist/types/parts/nn/online_adapt.d.ts",
         "dist/types/parts/nn/ortho_cell.d.ts",
+        "dist/types/parts/pbr/ntc_codec.d.ts",
+        "dist/types/parts/pbr/ntc.d.ts",
+        "dist/types/parts/pbr/material_bank.d.ts",
+        "dist/types/parts/pbr/pass.d.ts",
       ]) {
         expect(readFileSync(resolve(ROOT, rel), "utf8")).not.toContain(".hull?");
       }
@@ -179,8 +183,11 @@ describe("Repository invariants & package provenance", () => {
           'import { createOceanPass, readWaveParamsFromSlab } from "@hull-lang/engine/parts/water/ocean";',
           'import { createGpuParticlePool, createTunedGpuParticlePool, STEP_PARTICLES_TUNE_SPACE } from "@hull-lang/engine/parts/particles/pool";',
           'import { createParticleRenderPass } from "@hull-lang/engine/parts/particles/render";',
+          'import { createPbrMaterialBank } from "@hull-lang/engine/parts/pbr/material_bank";',
+          'import { createPbrMeshPass } from "@hull-lang/engine/parts/pbr/pass";',
+          'import { encodeNtcMaterial, decodeNtcMaterial } from "@hull-lang/engine/parts/pbr/ntc";',
           'import { cameraRigFromSlab } from "@hull-lang/engine/core/render/camera";',
-          "export const refs = [createSlabRuntime, SlabRuntime, createSkyPass, skyShader, createOceanPass, readWaveParamsFromSlab, createGpuParticlePool, createTunedGpuParticlePool, STEP_PARTICLES_TUNE_SPACE, createParticleRenderPass, cameraRigFromSlab];",
+          "export const refs = [createSlabRuntime, SlabRuntime, createSkyPass, skyShader, createOceanPass, readWaveParamsFromSlab, createGpuParticlePool, createTunedGpuParticlePool, STEP_PARTICLES_TUNE_SPACE, createParticleRenderPass, createPbrMaterialBank, createPbrMeshPass, encodeNtcMaterial, decodeNtcMaterial, cameraRigFromSlab];",
         ].join("\n"),
         "utf8",
       );

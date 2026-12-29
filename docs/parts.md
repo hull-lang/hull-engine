@@ -2,6 +2,29 @@
 
 Every directory under `parts/` is opt-in and depends only on `core/`. Import only what your game needs.
 
+## First-Principles PBR, `hull-ntc` & Look Cartridges (`parts/pbr/`)
+
+`parts/pbr/` ships a 100% pure-`.hull` physically-based material pipeline (zero `.wgsl` files) built on `core/scene/uniforms.hull` (`SceneUniforms`), `core/mesh/codec.ts` (`MegaBuf`), and `core/mesh/glb_scene.ts` (`parseGlbScene`):
+
+- **`parts/pbr/surface.hull`**: Flat SoA `gpu hull PbrMaterials[256]`, `PbrTexLayers[256]`, and `PbrTexels[262144]` tables (resizable via `.config.hull` `capacities`) supporting flat factors, packed texture layers (sRGB/linear, bilinear/nearest, repeat/clamp), procedural modulation, `hull-ntc` baked layers, `ALPHA_MASK`, and `DOUBLE_SIDED`.
+- **`parts/pbr/brdf.hull`**: Pure `@shared fn` Cook-Torrance GGX PBR (`pbr_d_ggx`, `pbr_g_smith`, `pbr_f_schlick`, `pbr_direct_ggx`, `pbr_env_hemisphere`, `pbr_apply_normal_map`, `pbr_aces_tonemap`) plus four built-in Look Cartridges (`shade_pbr`, `shade_toon`, `shade_ps1` with 4×4 Bayer dithering + 5-bit RGB quantization, `shade_pixel_25d` quantized normal-lit ramp, and `shade_look`).
+- **`parts/pbr/ntc.{hull,ts}` & `ntc_codec.ts`**: Pure `.hull` `v0.14.1` `@workgroup hull` + `f16`/`Vec4h` + `workgroup_barrier()` compute decoder (`decode_ntc_material`) that decodes 51 KB INT4 (`52,688 B`) / 99 KB INT8 (`101,840 B`) `hull-ntc` neural material blobs (`64×64×8` coarse + `128×128×4` fine latents + `12→32→32→8` `f16` MLP) into `PbrTexels` layers on load for zero per-frame fragment MLP ALU. Includes strict binary codec (`encodeNtcMaterial`, `decodeNtcMaterial`, `createConstantNtcMaterial`) and CPU reference evaluator (`evaluateNtcMaterialCpu`).
+- **`parts/pbr/material_bank.ts` (`createPbrMaterialBank`)**: Transactional material & `texture_2d_array` bank ingesting `GlbMaterial` + `GlbImageSlice` from `parseGlbScene`, flat materials, RGBA images, and `hull-ntc` blobs with atomic capacity preflight and `0/0/0` GPU leaks. Explicitly uploaded RGBA/GLB layers populate both `PbrTexels` and WebGPU `texture_2d_array` views; `addNtcMaterial` bakes directly into `PbrTexels` for zero-readback `.hull` consumption.
+- **`parts/pbr/pass.ts` & `mesh_pbr.hull` (`createPbrMeshPass`)**: Vertex-pulling MegaBuf + `Transforms` (+ optional `CullVisible` indirect draw & `BoneMats` GPU skinning), screen-space cotangent normal mapping (works without precomputed tangents), and zero-rebuild runtime `setStyle("pbr" | "toon" | "ps1" | "pixel_25d")` switching.
+
+```ts
+import { createPbrMaterialBank } from "@hull-lang/engine/parts/pbr/material_bank";
+import { createPbrMeshPass } from "@hull-lang/engine/parts/pbr/pass";
+
+const bank = createPbrMaterialBank(device);
+await bank.addGlbSceneMaterials(glbScene);
+const pbrPass = createPbrMeshPass({ device, format, megaBuf, materialBank: bank, style: "pbr" });
+
+pbrPass.setStyle("toon"); // runtime switch: "pbr" | "toon" | "ps1" | "pixel_25d"
+pbrPass.update(sceneEnv);
+pbrPass.draw(renderPass, "hero_mesh", instanceCount);
+```
+
 ## Atmosphere (`parts/atmosphere/`)
 
 `createSkyPass` compiles `parts/atmosphere/sky.hull?render` into a full-screen sky triangle pass with 5 typed presets and per-frame overrides.
