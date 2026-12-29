@@ -1,0 +1,254 @@
+// Pure `.hull` vertex-pulling PBR mesh render shader (zero hand-written `.wgsl`).
+// Supports direct & frustum-culled instancing, optional GPU vertex skinning (`BoneMats`),
+// screen-space cotangent normal mapping, and runtime Look Cartridge switching (pbr|toon|ps1|pixel_25d).
+
+use "../../core/slab.hull"
+use "../../core/scene/uniforms.hull"
+use "../../core/mesh/skin.hull"
+use "../../core/render/cull.hull"
+use "./surface.hull"
+use "./brdf.hull"
+
+uniform hull PbrFrameOpts[1] {
+  // x: vertex_offset, y: index_offset, z: material_override (<0 uses Transforms.flags), w: reserved
+  draw0: Vec4
+  // x: encode_srgb (0/1), y: render_alpha (0..1), z: style_id (0=pbr,1=toon,2=ps1,3=pixel_25d), w: default_mat_id
+  flags0: Vec4
+}
+
+gpu hull PbrMeshVerts[65536] {
+  pos: [65536]Vec4
+  nrm: [65536]Vec4
+  uvc: [65536]Vec4
+}
+
+gpu hull PbrMeshIndices[262144] {
+  idx: [262144]u32
+}
+
+gpu hull PbrSkinVerts[65536] {
+  joints: [65536]u32
+  weights: [65536]Vec4
+}
+
+@varying
+struct PbrVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) wp: Vec3
+  @location(1) normal: Vec3
+  @location(2) uv_mat: Vec4
+  @location(3) vcolor: Vec4
+}
+
+@gpu_fn
+fn pbr_unpack_vcolor(packed_f: f32) -> Vec4 {
+  let packed = bitcast_u32(packed_f)
+  if packed == u32(0) {
+    return Vec4(1.0, 1.0, 1.0, 1.0)
+  }
+  let raw = unpack4x8unorm(packed)
+  return Vec4(pbr_srgb_to_linear(raw.rgb), raw.a)
+}
+
+@gpu_fn
+fn pbr_build_vs_out(
+  lp: Vec3,
+  ln: Vec3,
+  uvc: Vec4,
+  t_idx: u32,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  t: Transforms,
+) -> PbrVsOut {
+  let ti = min(t_idx, u32(t.cap) - u32(1))
+  let fl = t.flags[ti]
+  let sc = select(0.0, t.scale[ti], fl != u32(0) or fo.draw0.z >= 0.0)
+  let alpha = clamp(fo.flags0.y, 0.0, 1.0)
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let prev_yaw = t.prev_yaw[ti]
+  let raw_dyaw = t.yaw[ti] - prev_yaw
+  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
+  let yaw = prev_yaw + wrapped_dyaw * alpha
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+
+  let px = mix(t.prev_pos_x[ti], t.pos_x[ti], alpha)
+  let py = mix(t.prev_pos_y[ti], t.pos_y[ti], alpha)
+  let pz = mix(t.prev_pos_z[ti], t.pos_z[ti], alpha)
+
+  let sx = lp.x * sc
+  let sy_p = lp.y * sc
+  let sz = lp.z * sc
+  let wx = px + sx * cy + sz * sy
+  let wy = py + sy_p
+  let wz = pz - sx * sy + sz * cy
+
+  let wnx = ln.x * cy + ln.z * sy
+  let wny = ln.y
+  let wnz = -ln.x * sy + ln.z * cy
+  let wn_raw = Vec3(wnx, wny, wnz)
+  let wn_len = length(wn_raw)
+  let wn = select(Vec3(0.0, 1.0, 0.0), wn_raw / max(wn_len, 0.0001), wn_len > 0.0001)
+
+  let mat_from_tf = select(u32(max(fo.flags0.w, 0.0)), fl, fl > u32(0))
+  let mat_id = select(mat_from_tf, u32(fo.draw0.z), fo.draw0.z >= 0.0)
+  let wp = Vec3(wx, wy, wz)
+  let cp = u.view_proj * Vec4(wp, 1.0)
+  let vcol = pbr_unpack_vcolor(uvc.z)
+  return PbrVsOut(cp, wp, wn, Vec4(uvc.x, uvc.y, f32(mat_id), 0.0), vcol)
+}
+
+@vertex
+fn vs_pbr_mesh(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  t: Transforms,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+) -> PbrVsOut {
+  let idx_off = u32(max(fo.draw0.y, 0.0))
+  let vtx_off = u32(max(fo.draw0.x, 0.0))
+  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
+  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let t_idx = min(ii, u32(t.cap) - u32(1))
+  return pbr_build_vs_out(mv.pos[v_idx].xyz, mv.nrm[v_idx].xyz, mv.uvc[v_idx], t_idx, u, fo, t)
+}
+
+@vertex
+fn vs_pbr_mesh_culled(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  t: Transforms,
+  vis: CullVisible,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+) -> PbrVsOut {
+  let idx_off = u32(max(fo.draw0.y, 0.0))
+  let vtx_off = u32(max(fo.draw0.x, 0.0))
+  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
+  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let vis_slot = min(ii, u32(vis.cap) - u32(1))
+  let t_idx = min(vis.indices[vis_slot], u32(t.cap) - u32(1))
+  return pbr_build_vs_out(mv.pos[v_idx].xyz, mv.nrm[v_idx].xyz, mv.uvc[v_idx], t_idx, u, fo, t)
+}
+
+@vertex
+fn vs_pbr_mesh_skinned(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  t: Transforms,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+  sv: PbrSkinVerts,
+  bones: BoneMats,
+) -> PbrVsOut {
+  let idx_off = u32(max(fo.draw0.y, 0.0))
+  let vtx_off = u32(max(fo.draw0.x, 0.0))
+  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
+  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let s_idx = min(v_idx, u32(sv.cap) - u32(1))
+  let t_idx = min(ii, u32(t.cap) - u32(1))
+  let lp = skin_pos(mv.pos[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
+  let ln = skin_normal(mv.nrm[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
+  return pbr_build_vs_out(lp, ln, mv.uvc[v_idx], t_idx, u, fo, t)
+}
+
+@vertex
+fn vs_pbr_mesh_skinned_culled(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  t: Transforms,
+  vis: CullVisible,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+  sv: PbrSkinVerts,
+  bones: BoneMats,
+) -> PbrVsOut {
+  let idx_off = u32(max(fo.draw0.y, 0.0))
+  let vtx_off = u32(max(fo.draw0.x, 0.0))
+  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
+  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let s_idx = min(v_idx, u32(sv.cap) - u32(1))
+  let vis_slot = min(ii, u32(vis.cap) - u32(1))
+  let t_idx = min(vis.indices[vis_slot], u32(t.cap) - u32(1))
+  let lp = skin_pos(mv.pos[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
+  let ln = skin_normal(mv.nrm[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
+  return pbr_build_vs_out(lp, ln, mv.uvc[v_idx], t_idx, u, fo, t)
+}
+
+@fragment
+fn fs_pbr_mesh(
+  fin: PbrVsOut,
+  @builtin(front_facing) front: bool,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+) -> Vec4 {
+  // Compute derivatives unconditionally before any branch/discard (WGSL derivative_uniformity)
+  let dp1 = dpdx(fin.wp)
+  let dp2 = dpdy(fin.wp)
+  let raw_uv = fin.uv_mat.xy
+  let duv1 = dpdx(raw_uv)
+  let duv2 = dpdy(raw_uv)
+
+  let mat_id = min(u32(max(fin.uv_mat.z + 0.5, 0.0)), u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mat_id]
+  let uv = pbr_transform_uv(raw_uv, mats.emissive_uv[mat_id].w, mats.uv_xform[mat_id])
+  let albedo_a = pbr_eval_albedo_alpha(mat_id, uv, fin.vcolor, mats, layers, texels)
+
+  if (flags & u32(16)) != u32(0) and albedo_a.a < mats.pbr_factors[mat_id].w {
+    discard
+  }
+
+  let orm = pbr_eval_orm(mat_id, uv, mats, layers, texels)
+  let map_n = pbr_eval_normal_ts(mat_id, uv, mats, layers, texels)
+  let emissive = pbr_eval_emissive(mat_id, uv, mats, layers, texels)
+
+  let flip_n = (flags & u32(32)) != u32(0) and not front
+  let geo_n = select(fin.normal, -fin.normal, flip_n)
+  let has_nrm = mats.normal_layer[mat_id] < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0))
+  let n = select(normalize(geo_n), pbr_apply_normal_map(geo_n, dp1, dp2, duv1, duv2, map_n, orm.w), has_nrm)
+
+  let to_cam = u.cam_pos_time.xyz - fin.wp
+  let v = to_cam / max(length(to_cam), 0.0001)
+  let key_dir = normalize(u.key_dir_intensity.xyz)
+  let key_rad = u.key_color_exposure.xyz * u.key_dir_intensity.w
+  let style_id = u32(max(fo.flags0.z + 0.5, 0.0))
+
+  let lit = shade_look(
+    style_id,
+    n,
+    v,
+    key_dir,
+    key_rad,
+    u.ambient_sky_fog_start.xyz,
+    u.ambient_ground_fog_end.xyz,
+    u.wind_rim_intensity.w,
+    albedo_a.rgb,
+    orm.y,
+    orm.z,
+    orm.x,
+    emissive,
+    fin.clip_pos.xy,
+  )
+
+  let dist = distance(u.cam_pos_time.xyz, fin.wp)
+  let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)
+  let fogged = mix(lit, u.fog_color_density.xyz, fog_t)
+
+  let mapped = pbr_aces_tonemap(fogged, u.key_color_exposure.w)
+  let srgb = pbr_linear_to_srgb(mapped)
+  let out_rgb = mix(mapped, srgb, step(0.5, fo.flags0.x))
+  return Vec4(out_rgb, albedo_a.a)
+}

@@ -336,8 +336,9 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
       allowReadback: true,
       label: "test-cull",
     });
+    const visBytes: number = cullModRaw["CULL_VISIBLE_SLAB_BYTES"];
     const readIndirect = device.createBuffer({ label: "read-ind", size: 64, usage: BUF_MAP_READ | BUF_COPY_DST });
-    const readVis = device.createBuffer({ label: "read-vis", size: 16400, usage: BUF_MAP_READ | BUF_COPY_DST });
+    const readVis = device.createBuffer({ label: "read-vis", size: visBytes, usage: BUF_MAP_READ | BUF_COPY_DST });
     try {
       const view = new Float32Array(16);
       const proj = new Float32Array(16);
@@ -364,7 +365,7 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
       const enc = device.createCommandEncoder({ label: "cull-test-enc" });
       culler.encode(enc, vp, 5);
       enc.copyBufferToBuffer(culler.indirectBuffer, culler.batchIndirectOffset(0), readIndirect, 0, 40);
-      enc.copyBufferToBuffer(culler.visibleBuffer, 0, readVis, 0, 16400);
+      enc.copyBufferToBuffer(culler.visibleBuffer, 0, readVis, 0, visBytes);
       device.queue.submit([enc.finish()]);
 
       await readIndirect.mapAsync(BUF_MAP_READ);
@@ -445,8 +446,9 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
     const culler = cullModRaw["createGpuFrustumCuller"]({
       device, batches, allowReadback: true, label: "test-cull-overflow",
     });
+    const visBytes: number = cullModRaw["CULL_VISIBLE_SLAB_BYTES"];
     const readIndirect = device.createBuffer({ label: "read-ov-ind", size: 160, usage: BUF_MAP_READ | BUF_COPY_DST });
-    const readVis = device.createBuffer({ label: "read-ov-vis", size: 16400, usage: BUF_MAP_READ | BUF_COPY_DST });
+    const readVis = device.createBuffer({ label: "read-ov-vis", size: visBytes, usage: BUF_MAP_READ | BUF_COPY_DST });
     try {
       const v = new Float32Array(16), p = new Float32Array(16), vp = new Float32Array(16);
       camModRaw["computeViewProjInto"](v, p, vp, {
@@ -466,7 +468,7 @@ describe.skipIf(!HAS_DAWN_MODULE && process.env.HULL_REQUIRE_DAWN !== "1")(
       const enc = device.createCommandEncoder({ label: "cull-overflow-enc" });
       culler.encode(enc, vp, total);
       enc.copyBufferToBuffer(culler.indirectBuffer, culler.batchIndirectOffset(0), readIndirect, 0, 160);
-      enc.copyBufferToBuffer(culler.visibleBuffer, 0, readVis, 0, 16400);
+      enc.copyBufferToBuffer(culler.visibleBuffer, 0, readVis, 0, visBytes);
       device.queue.submit([enc.finish()]);
 
       await readIndirect.mapAsync(BUF_MAP_READ);
