@@ -186,6 +186,32 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       const centerPoint = samplePx(pointLitImg, w, 32, 32);
       expect(centerPoint[0]).toBeGreaterThan(centerShadow[0] + 40);
       expect(centerPoint[0]).toBeGreaterThan(centerPoint[2] + 30);
+      // Pass 3: custom `.hull?render` shader hook on LitPbrMeshPass receives userParam and rejects wrong stage cleanly
+      const customMod = await server.ssrLoadModule("/tests/fixtures/cove/pbr_hook_test.hull?render");
+      expect(() => litMod.createLitPbrMeshPass({
+        device: dev, format: "rgba8unorm", megaBuf, materialBank: bank, shadowPass: shadow, lightBank: lights, msaaCount: 1,
+        shader: { code: customMod.default, entryBindings: customMod.ENTRY_BINDINGS, fragmentEntry: "vs_pbr_mesh" },
+      })).toThrow(/not a @fragment/);
+      const litHookPass = litMod.createLitPbrMeshPass({
+        device: dev, format: "rgba8unorm", megaBuf, materialBank: bank, shadowPass: shadow, lightBank: lights, msaaCount: 1,
+        userParam: 1.0,
+        shader: { code: customMod.default, entryBindings: customMod.ENTRY_BINDINGS, fragmentEntry: "fs_custom_hook" },
+      });
+      try {
+        litHookPass.update(env, { userParam: 1.0 });
+        const encH1 = dev.createCommandEncoder();
+        const rpH1 = encH1.beginRenderPass({
+          colorAttachments: [{ view: colorTex.createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+          depthStencilAttachment: { view: targets.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+        });
+        litHookPass.draw(rpH1, "floor");
+        rpH1.end();
+        dev.queue.submit([encH1.finish()]);
+        const hookBluePx = samplePx(await readbackRgba(dev, colorTex, w, h), w, 32, 32);
+        expect(hookBluePx[2]).toBeGreaterThan(hookBluePx[0] + 100);
+      } finally {
+        litHookPass.dispose();
+      }
     } finally {
       destroyCoreRenderTargets(targets);
       colorTex.destroy();
@@ -247,10 +273,12 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       })).toThrow(/depth32float/);
       encBad.finish();
 
-      // 2. PostPass: clampPostResolution Retina safety + depth Sobel outline + bloom + pixelSize + hitFlash + shake
+      // 2. PostPass: clampPostResolution Retina safety, proportional small-budget clamp, and NaN guard
       const [cw, ch] = postMod.clampPostResolution(3456, 2234);
       expect(Math.ceil((cw * 4) / 256) * 64 * ch).toBeLessThanOrEqual(postMod.POST_MAX_PIXELS);
       expect(cw).toBeGreaterThan(1000);
+      expect(postMod.clampPostResolution(1080, 1920, 1024)).toEqual([9, 16]);
+      expect(postMod.clampPostResolution(Number.NaN, 100)).toEqual([1, 100]);
       const enc2 = dev.createCommandEncoder();
       post.encode(enc2, {
         colorTexture: offscreen,
@@ -313,11 +341,16 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
   test("transactional init rollback on createBuffer fault leaks 0/0/0 GPU resources", async () => {
     if (!device || !server) throw new Error("Dawn unavailable");
     const dev = device;
+    const pbrBankMod = await server.ssrLoadModule("/parts/pbr/material_bank.ts");
+    const pbrPassMod = await server.ssrLoadModule("/parts/pbr/pass.ts");
+    const litMod = await server.ssrLoadModule("/parts/lighting/lit_pbr.ts");
     const shadowMod = await server.ssrLoadModule("/parts/lighting/shadow.ts");
     const spriteMod = await server.ssrLoadModule("/parts/sprites/sprites.ts");
     const hudMod = await server.ssrLoadModule("/parts/ui/hud.ts");
     const postMod = await server.ssrLoadModule("/parts/post/post.ts");
     const megaBuf = makeFloorAndOccluderMegaBuf();
+    const bank = pbrBankMod.createPbrMaterialBank(dev);
+    const shadow = shadowMod.createShadowPass({ device: dev, megaBuf, mapSize: 128 });
 
     const origCreateBuffer = dev.createBuffer.bind(dev);
     let calls = 0;
@@ -335,10 +368,20 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       },
     });
 
-    calls = 0; expect(() => shadowMod.createShadowPass({ device: faultDevice, megaBuf, mapSize: 128 })).toThrow(/Injected/);
-    calls = 0; expect(() => spriteMod.createSpritePass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
-    calls = 0; expect(() => hudMod.createHudPass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
-    calls = 0; expect(() => postMod.createPostPass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
+    try {
+      calls = 0; expect(() => pbrPassMod.createPbrMeshPass({ device: faultDevice, format: "rgba8unorm", megaBuf, materialBank: bank, msaaCount: 1 })).toThrow(/Injected/);
+      calls = 0; expect(() => litMod.createLitPbrMeshPass({ device: faultDevice, format: "rgba8unorm", megaBuf, materialBank: bank, shadowPass: shadow, msaaCount: 1 })).toThrow(/Injected/);
+      calls = 0; expect(() => shadowMod.createShadowPass({ device: faultDevice, megaBuf, mapSize: 128 })).toThrow(/Injected/);
+      calls = 0; expect(() => spriteMod.createSpritePass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
+      calls = 0; expect(() => hudMod.createHudPass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
+      calls = 0; expect(() => postMod.createPostPass({ device: faultDevice, format: "rgba8unorm" })).toThrow(/Injected/);
+      // Caller-owned bank & shadow remain alive and usable after failed pass construction
+      expect(bank.disposed).toBe(false);
+      expect(shadow.disposed).toBe(false);
+    } finally {
+      shadow.dispose();
+      bank.dispose();
+    }
     expect(guard?.getStats()).toMatchObject({ liveBuffers: 0, liveTextures: 0, msaaStoreViolations: 0 });
   });
 });

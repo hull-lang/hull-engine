@@ -6,7 +6,12 @@ import { findMeshDescriptor, type MegaBufBuildResult, type MegaBufMeshDesc } fro
 import { SCENE_UNIFORMS_FLOATS, writeSceneUniforms, type SceneEnvironment } from "../../core/scene/environment.ts";
 import { HULL_LAYOUT as SLAB_LAYOUT } from "../../core/slab.hull?wasm";
 import type { PbrMaterialBank } from "../pbr/material_bank.ts";
-import type { CustomPbrShaderHook, PbrDrawOptions, PbrMeshUpdateOptions } from "../pbr/pass.ts";
+import {
+  resolveCustomPbrShaderBindings,
+  type CustomPbrShaderHook,
+  type PbrDrawOptions,
+  type PbrMeshUpdateOptions,
+} from "../pbr/pass.ts";
 import { bakeMegaBufGlobalIndices } from "../pbr/tex_pack.ts";
 import { createLightBank, type LightBank } from "./lights.ts";
 import type { ShadowPass } from "./shadow.ts";
@@ -109,6 +114,21 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     throw new RangeError(`MegaBuf indices (${megaBuf.manifest.totalIndices}) exceed PbrMeshIndices.cap (${mi.capacity})`);
   }
 
+  const defaultVsEntry = skinned
+    ? (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
+    : (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh);
+  const customShader = opts.shader;
+  const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
+  const fsEntry = customShader?.fragmentEntry ?? LIT_PBR_ENTRY_POINTS.fs_pbr_lit;
+  const { vsBindings, fsBindings } = customShader
+    ? resolveCustomPbrShaderBindings("createLitPbrMeshPass", customShader, vsEntry, fsEntry)
+    : {
+        vsBindings: skinned
+          ? (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
+          : (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh),
+        fsBindings: LIT_PBR_ENTRY_BINDINGS.fs_pbr_lit,
+      };
+
   const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
   const owned: GPUBuffer[] = [];
   let ownedLights: LightBank | null = null;
@@ -116,8 +136,6 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
   let skinBuf: GPUBuffer | null = null;
   let lightBank: LightBank;
   let pipeline: GPURenderPipeline;
-  let vsBindings: ShaderBindingMap;
-  let fsBindings: ShaderBindingMap;
   const baseRes: Record<string, GPUBindingResource> = {};
   const slotBufs: GPUBuffer[] = [];
   const slotBgs: GPUBindGroup[] = [];
@@ -176,30 +194,6 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     } else {
       ownedLights = createLightBank(device, { label: `${tag}-lights` });
       lightBank = ownedLights;
-    }
-
-    const defaultVsEntry = skinned
-      ? (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
-      : (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh);
-    const customShader = opts.shader;
-    const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
-    const fsEntry = customShader?.fragmentEntry ?? LIT_PBR_ENTRY_POINTS.fs_pbr_lit;
-    if (customShader) {
-      const customVs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, vsEntry)
-        ? customShader.entryBindings[vsEntry]
-        : undefined;
-      const customFs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, fsEntry)
-        ? customShader.entryBindings[fsEntry]
-        : undefined;
-      if (!customVs) throw new Error(`createLitPbrMeshPass: custom shader entryBindings missing vertex entry "${vsEntry}"`);
-      if (!customFs) throw new Error(`createLitPbrMeshPass: custom shader entryBindings missing fragment entry "${fsEntry}"`);
-      vsBindings = customVs;
-      fsBindings = customFs;
-    } else {
-      vsBindings = skinned
-        ? (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
-        : (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh);
-      fsBindings = LIT_PBR_ENTRY_BINDINGS.fs_pbr_lit;
     }
 
     const module = device.createShaderModule({ label: `${tag}-shader`, code: customShader?.code ?? litPbrShader });

@@ -232,6 +232,16 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
       expect(ntcRgb[2]).toBeGreaterThan(ntcRgb[0] + 20);
 
       const customMod = await vite.ssrLoadModule("/tests/fixtures/cove/pbr_hook_test.hull?render");
+      // Invalid hook stage / prototype key must fail synchronously before allocating any GPU buffers
+      expect(() => passMod["createPbrMeshPass"]({
+        device: dev, format, megaBuf, materialBank: bank, msaaCount: 1,
+        shader: { code: customMod["default"], entryBindings: customMod["ENTRY_BINDINGS"], fragmentEntry: "vs_pbr_mesh" },
+      })).toThrow(/not a @fragment/);
+      expect(() => passMod["createPbrMeshPass"]({
+        device: dev, format, megaBuf, materialBank: bank, msaaCount: 1,
+        shader: { code: customMod["default"], entryBindings: customMod["ENTRY_BINDINGS"], fragmentEntry: "toString" },
+      })).toThrow(/missing fragment entry/);
+
       const hookPass = passMod["createPbrMeshPass"]({
         device: dev,
         format,

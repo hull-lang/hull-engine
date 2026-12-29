@@ -95,6 +95,32 @@ const BUF_COPY_DST = 0x0008;
 const BUF_UNIFORM = 0x0040;
 const BUF_STORAGE = 0x0080;
 
+function hasWgslEntryStage(code: string, stage: "vertex" | "fragment", entry: string): boolean {
+  const clean = code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`@${stage}\\b[^;{}]*\\bfn\\s+${escaped}\\s*\\(`).test(clean);
+}
+
+/** Validates a CustomPbrShaderHook synchronously (own-property bindings + WGSL stage match) before GPU allocation. */
+export function resolveCustomPbrShaderBindings(
+  caller: string,
+  shader: CustomPbrShaderHook,
+  vsEntry: string,
+  fsEntry: string,
+): { readonly vsBindings: ShaderBindingMap; readonly fsBindings: ShaderBindingMap } {
+  const customVs = Object.prototype.hasOwnProperty.call(shader.entryBindings, vsEntry) ? shader.entryBindings[vsEntry] : undefined;
+  const customFs = Object.prototype.hasOwnProperty.call(shader.entryBindings, fsEntry) ? shader.entryBindings[fsEntry] : undefined;
+  if (!customVs) throw new Error(`${caller}: custom shader entryBindings missing vertex entry "${vsEntry}"`);
+  if (!customFs) throw new Error(`${caller}: custom shader entryBindings missing fragment entry "${fsEntry}"`);
+  if (!hasWgslEntryStage(shader.code, "vertex", vsEntry)) {
+    throw new Error(`${caller}: custom shader entry "${vsEntry}" is not a @vertex entry point`);
+  }
+  if (!hasWgslEntryStage(shader.code, "fragment", fsEntry)) {
+    throw new Error(`${caller}: custom shader entry "${fsEntry}" is not a @fragment entry point`);
+  }
+  return { vsBindings: customVs, fsBindings: customFs };
+}
+
 function writeDefaultSingleTransform(device: GPUDevice, buf: GPUBuffer): void {
   const tf = SLAB_LAYOUT.tables.Transforms;
   const scaleOff = tf.columns.scale.offset - tf.baseOffset;
@@ -128,14 +154,28 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     throw new RangeError(`MegaBuf indices (${megaBuf.manifest.totalIndices}) exceed PbrMeshIndices.cap (${mi.capacity})`);
   }
 
+  const defaultVsEntry = skinned
+    ? (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
+    : (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_culled : PBR_ENTRY_POINTS.vs_pbr_mesh);
+  const customShader = opts.shader;
+  const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
+  const fsEntry = customShader?.fragmentEntry ?? PBR_ENTRY_POINTS.fs_pbr_mesh;
+  const resolvedBindings = customShader
+    ? resolveCustomPbrShaderBindings("createPbrMeshPass", customShader, vsEntry, fsEntry)
+    : {
+        vsBindings: skinned
+          ? (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
+          : (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh),
+        fsBindings: PBR_ENTRY_BINDINGS.fs_pbr_mesh,
+      };
+  const { vsBindings, fsBindings } = resolvedBindings;
+
   const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
   const owned: GPUBuffer[] = [];
   let sceneUniformBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
   let skinBuf: GPUBuffer | null = null;
   let transformsBuf: GPUBuffer;
   let pipeline: GPURenderPipeline;
-  let vsBindings: ShaderBindingMap;
-  let fsBindings: ShaderBindingMap;
   const baseResources: Record<string, GPUBindingResource> = {};
   const frameOptBufs: GPUBuffer[] = [];
   const slotBindGroups: GPUBindGroup[] = [];
@@ -203,30 +243,6 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       });
       owned.push(transformsBuf);
       writeDefaultSingleTransform(device, transformsBuf);
-    }
-
-    const defaultVsEntry = skinned
-      ? (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
-      : (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_culled : PBR_ENTRY_POINTS.vs_pbr_mesh);
-    const customShader = opts.shader;
-    const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
-    const fsEntry = customShader?.fragmentEntry ?? PBR_ENTRY_POINTS.fs_pbr_mesh;
-    if (customShader) {
-      const customVs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, vsEntry)
-        ? customShader.entryBindings[vsEntry]
-        : undefined;
-      const customFs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, fsEntry)
-        ? customShader.entryBindings[fsEntry]
-        : undefined;
-      if (!customVs) throw new Error(`createPbrMeshPass: custom shader entryBindings missing vertex entry "${vsEntry}"`);
-      if (!customFs) throw new Error(`createPbrMeshPass: custom shader entryBindings missing fragment entry "${fsEntry}"`);
-      vsBindings = customVs;
-      fsBindings = customFs;
-    } else {
-      vsBindings = skinned
-        ? (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
-        : (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh);
-      fsBindings = PBR_ENTRY_BINDINGS.fs_pbr_mesh;
     }
 
     const module = device.createShaderModule({ label: `${tag}-shader`, code: customShader?.code ?? pbrMeshShader });

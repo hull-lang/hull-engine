@@ -17,19 +17,23 @@ export const POST_MAX_PIXELS: number = RAW_POST_TABLES.PostColorBuf.capacity;
 
 /** Clamps `(width, height)` proportionally so its 256B-aligned row stride fits inside `PostColorBuf.cap` (safe on 4K/5K Retina). */
 export function clampPostResolution(width: number, height: number, maxPixels: number = POST_MAX_PIXELS): readonly [number, number] {
-  const safeMax = Math.min(POST_MAX_PIXELS, Math.max(64, Math.floor(maxPixels)));
-  let w = Math.max(1, Math.floor(width));
-  let h = Math.max(1, Math.floor(height));
+  const safeMax = Number.isFinite(maxPixels)
+    ? Math.min(POST_MAX_PIXELS, Math.max(64, Math.floor(maxPixels)))
+    : POST_MAX_PIXELS;
+  const origW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const origH = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
   const fits = (cw: number, ch: number): boolean => (Math.ceil((cw * 4) / 256) * 64) * ch <= safeMax;
-  if (fits(w, h)) return [w, h];
-  const scale = Math.sqrt((safeMax * 0.94) / Math.max(1, w * h));
-  w = Math.max(1, Math.floor(w * scale));
-  h = Math.max(1, Math.floor(h * scale));
-  while (!fits(w, h) && (w > 1 || h > 1)) {
-    w = Math.max(1, Math.floor(w * 0.97));
-    h = Math.max(1, Math.floor(h * 0.97));
+  if (fits(origW, origH)) return [origW, origH];
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 32; i++) {
+    const mid = (lo + hi) * 0.5;
+    const cw = Math.max(1, Math.floor(origW * mid));
+    const ch = Math.max(1, Math.floor(origH * mid));
+    if (fits(cw, ch)) lo = mid;
+    else hi = mid;
   }
-  return [w, h];
+  return [Math.max(1, Math.floor(origW * lo)), Math.max(1, Math.floor(origH * lo))];
 }
 
 export interface PostFxParams {
