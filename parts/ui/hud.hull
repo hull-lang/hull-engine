@@ -1,0 +1,154 @@
+// Single-draw instanced SDF 2D HUD & built-in 8x8 bitmap text renderer (`gpu hull HudQuads[2048]`).
+// Works identically in browsers and headless Dawn VQA with zero texture bindings and zero `.wgsl`.
+
+uniform hull HudUniforms[1] {
+  // x: screen_w, y: screen_h, z: encode_srgb (0/1), w: time_sec
+  screen0: Vec4
+}
+
+gpu hull HudQuads[2048] {
+  border_color: [2048]Vec4
+  fill_color: [2048]Vec4
+  // x: kind (0=rounded_rect, 1=circle/reticle, 2=progress_bar, 3=bitmap_glyph)
+  // y: corner_radius (px) or glyph_index (0..255)
+  // z: border_width (px) or progress_fill (0..1)
+  // w: aa_feather_px (default 1.0)
+  params0: [2048]Vec4
+  // x, y, w, h in top-left pixel coordinates
+  rect: [2048]Vec4
+}
+
+// 8x8 monochrome bitmap glyphs packed into 2x u32 per glyph (row 0..3 in lo, row 4..7 in hi).
+gpu hull HudFontGlyphs[256] {
+  hi: [256]u32
+  lo: [256]u32
+}
+
+@varying
+struct HudVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) local_px: Vec2
+  @location(1) size_px: Vec2
+  @location(2) fill_col: Vec4
+  @location(3) border_col: Vec4
+  @location(4) params0: Vec4
+}
+
+@shared
+fn hud_sdf_rounded_box(p: Vec2, b: Vec2, r: f32) -> f32 {
+  let cr = min(max(r, 0.0), min(b.x, b.y))
+  let q = abs(p) - b + Vec2(cr)
+  return min(max(q.x, q.y), 0.0) + length(max(q, Vec2(0.0))) - cr
+}
+
+@shared
+fn hud_linear_to_srgb(c: Vec3) -> Vec3 {
+  let cl = clamp(c, Vec3(0.0), Vec3(1.0))
+  let ig: f32 = 0.45454545
+  return Vec3(pow(cl.x, ig), pow(cl.y, ig), pow(cl.z, ig))
+}
+
+@vertex
+fn vs_hud(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: HudUniforms,
+  q: HudQuads,
+) -> HudVsOut {
+  let qi = min(ii, u32(q.cap) - u32(1))
+  let r = q.rect[qi]
+  let corner = vi % u32(6)
+  let mut ux: f32 = 0.0
+  let mut uy: f32 = 0.0
+  if corner == u32(1) {
+    ux = 1.0
+    uy = 0.0
+  } else if corner == u32(2) or corner == u32(4) {
+    ux = 1.0
+    uy = 1.0
+  } else if corner == u32(5) {
+    ux = 0.0
+    uy = 1.0
+  }
+
+  let px = r.x + ux * r.z
+  let py = r.y + uy * r.w
+  let sw = max(u.screen0.x, 1.0)
+  let sh = max(u.screen0.y, 1.0)
+  let ndc_x = (px / sw) * 2.0 - 1.0
+  let ndc_y = 1.0 - (py / sh) * 2.0
+  return HudVsOut(
+    Vec4(ndc_x, ndc_y, 0.0, 1.0),
+    Vec2(ux * r.z, uy * r.w),
+    Vec2(r.z, r.w),
+    q.fill_color[qi],
+    q.border_color[qi],
+    q.params0[qi],
+  )
+}
+
+@fragment
+fn fs_hud(
+  fin: HudVsOut,
+  u: HudUniforms,
+  font: HudFontGlyphs,
+) -> Vec4 {
+  let kind = u32(max(fin.params0.x + 0.5, 0.0))
+  let aa = max(fin.params0.w, 0.75)
+
+  // Kind 3: Crisp 8x8 bitmap glyph
+  if kind == u32(3) {
+    let gid = min(u32(max(fin.params0.y + 0.5, 0.0)), u32(font.cap) - u32(1))
+    let uv = fin.local_px / max(fin.size_px, Vec2(1.0))
+    let gx = u32(clamp(i32(floor(uv.x * 8.0)), 0, 7))
+    let gy = u32(clamp(i32(floor(uv.y * 8.0)), 0, 7))
+    let word = select(font.lo[gid], font.hi[gid], gy >= u32(4))
+    let row = gy & u32(3)
+    let bit_idx = row * u32(8) + (u32(7) - gx)
+    let on = ((word >> bit_idx) & u32(1)) != u32(0)
+    if not on {
+      discard
+    }
+    let rgb = mix(fin.fill_col.rgb, hud_linear_to_srgb(fin.fill_col.rgb), step(0.5, u.screen0.z))
+    return Vec4(rgb, fin.fill_col.a)
+  }
+
+  let half_sz = fin.size_px * 0.5
+  let p = fin.local_px - half_sz
+
+  // Kind 1: SDF circle / ring reticle
+  if kind == u32(1) {
+    let rad = min(half_sz.x, half_sz.y)
+    let d = length(p) - rad
+    let cov = 1.0 - smoothstep(-aa, aa, d)
+    if cov <= 0.001 {
+      discard
+    }
+    let bw = max(fin.params0.z, 0.0)
+    let border_t = select(0.0, smoothstep(-bw - aa, -bw + aa, d), bw > 0.001)
+    let col = mix(fin.fill_col, fin.border_col, border_t)
+    let rgb = mix(col.rgb, hud_linear_to_srgb(col.rgb), step(0.5, u.screen0.z))
+    return Vec4(rgb, col.a * cov)
+  }
+
+  // Kind 0 (rounded rect) and Kind 2 (progress bar)
+  let d = hud_sdf_rounded_box(p, half_sz, fin.params0.y)
+  let cov = 1.0 - smoothstep(-aa, aa, d)
+  if cov <= 0.001 {
+    discard
+  }
+  let mut col = fin.fill_col
+  if kind == u32(2) {
+    let ratio = clamp(fin.params0.z, 0.0, 1.0)
+    let u_x = fin.local_px.x / max(fin.size_px.x, 1.0)
+    col = select(fin.border_col, fin.fill_col, u_x <= ratio)
+  } else {
+    let bw = max(fin.params0.z, 0.0)
+    if bw > 0.001 {
+      let border_t = smoothstep(-bw - aa, -bw + aa, d)
+      col = mix(fin.fill_col, fin.border_col, border_t)
+    }
+  }
+  let rgb = mix(col.rgb, hud_linear_to_srgb(col.rgb), step(0.5, u.screen0.z))
+  return Vec4(rgb, col.a * cov)
+}

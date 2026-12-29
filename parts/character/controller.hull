@@ -1,0 +1,546 @@
+// Deterministic 3D/2.5D/2D kinematic character controller built over `core/physics.hull` Colliders.
+// Features: move-and-slide, grounded detection, coyote time, jump buffer, slope limit, and step-up.
+// Rollback-safe & reset-leak-clean (zero hidden state outside slab tables).
+
+use "../../core/slab.hull"
+use "../../core/physics.hull"
+
+hull CharParams[1] {
+  radius: f32
+  half_height: f32
+  max_speed: f32
+  accel: f32
+  air_accel: f32
+  friction: f32
+  gravity: f32
+  max_fall_speed: f32
+  jump_speed: f32
+  coyote_time: f32
+  jump_buffer: f32
+  max_slope_cos: f32
+  step_height: f32
+  solid_mask: u32
+  is_2d: u32
+}
+
+hull CharState[32] {
+  px: [32]f32
+  py: [32]f32
+  pz: [32]f32
+  vx: [32]f32
+  vy: [32]f32
+  vz: [32]f32
+  grounded: [32]u32
+  coyote_timer: [32]f32
+  jump_buf_timer: [32]f32
+  ground_nx: [32]f32
+  ground_ny: [32]f32
+  ground_nz: [32]f32
+  flags: [32]u32
+}
+
+@ephemeral hull CharPushOut[1] {
+  hit: u32
+  nx: f32
+  ny: f32
+  nz: f32
+  pen: f32
+  col_idx: i32
+}
+
+fn init_char_params_defaults() {
+  CharParams.len = u32(1)
+  CharParams.radius[0] = 0.4
+  CharParams.half_height[0] = 0.9
+  CharParams.max_speed[0] = 7.5
+  CharParams.accel[0] = 48.0
+  CharParams.air_accel[0] = 16.0
+  CharParams.friction[0] = 36.0
+  CharParams.gravity[0] = 24.0
+  CharParams.max_fall_speed[0] = 40.0
+  CharParams.jump_speed[0] = 9.5
+  CharParams.coyote_time[0] = 0.12
+  CharParams.jump_buffer[0] = 0.12
+  // ~45 degrees walkable slope limit (cos(45 deg) ~= 0.7071)
+  CharParams.max_slope_cos[0] = 0.7071
+  CharParams.step_height[0] = 0.35
+  CharParams.solid_mask[0] = u32(2)
+  CharParams.is_2d[0] = u32(0)
+}
+
+fn reset_char_states() {
+  let cap = i32(CharState.cap)
+  for i in 0..cap {
+    CharState.px[i] = 0.0
+    CharState.py[i] = 0.0
+    CharState.pz[i] = 0.0
+    CharState.vx[i] = 0.0
+    CharState.vy[i] = 0.0
+    CharState.vz[i] = 0.0
+    CharState.grounded[i] = u32(0)
+    CharState.coyote_timer[i] = 0.0
+    CharState.jump_buf_timer[i] = 0.0
+    CharState.ground_nx[i] = 0.0
+    CharState.ground_ny[i] = 1.0
+    CharState.ground_nz[i] = 0.0
+    CharState.flags[i] = u32(0)
+  }
+  CharState.len = u32(0)
+  CharPushOut.len = u32(1)
+  CharPushOut.hit[0] = u32(0)
+  CharPushOut.nx[0] = 0.0
+  CharPushOut.ny[0] = 0.0
+  CharPushOut.nz[0] = 0.0
+  CharPushOut.pen[0] = 0.0
+  CharPushOut.col_idx[0] = -1
+}
+
+fn init_char_state(idx: u32, x: f32, y: f32, z: f32) -> bool {
+  if idx >= CharState.cap {
+    return false
+  }
+  CharState.px[idx] = x
+  CharState.py[idx] = y
+  CharState.pz[idx] = z
+  CharState.vx[idx] = 0.0
+  CharState.vy[idx] = 0.0
+  CharState.vz[idx] = 0.0
+  CharState.grounded[idx] = u32(0)
+  CharState.coyote_timer[idx] = 0.0
+  CharState.jump_buf_timer[idx] = 0.0
+  CharState.ground_nx[idx] = 0.0
+  CharState.ground_ny[idx] = 1.0
+  CharState.ground_nz[idx] = 0.0
+  CharState.flags[idx] = u32(1)
+  if i32(idx) + 1 > i32(CharState.len) {
+    CharState.len = idx + u32(1)
+  }
+  return true
+}
+
+// Finds the deepest solid OBB/sphere overlap against a vertical capsule centered at (ax, ay, az).
+fn char_find_deepest_overlap(ax: f32, ay: f32, az: f32, ar: f32, half_h: f32, mask: u32) -> bool {
+  let cap_a = max(half_h - ar, 0.0)
+  let col_cap = i32(Colliders.cap)
+  let mut count = i32(Colliders.len)
+  if count > col_cap {
+    count = col_cap
+  }
+  let mut best_pen: f32 = 0.0
+  let mut best_nx: f32 = 0.0
+  let mut best_ny: f32 = 0.0
+  let mut best_nz: f32 = 0.0
+  let mut best_idx: i32 = -1
+
+  for j in 0..count {
+    if (Colliders.layer[j] & mask) == u32(0) {
+      continue
+    }
+    if (Colliders.prop_flags[j] & u32(1)) == u32(0) {
+      continue
+    }
+    let bx = Colliders.pos_x[j]
+    let by = Colliders.pos_y[j]
+    let bz = Colliders.pos_z[j]
+    let hx = Colliders.half_x[j]
+    let hy = Colliders.half_y[j]
+    let hz = Colliders.half_z[j]
+    let br = Colliders.radius[j]
+    let is_obb = (hx > 0.0 and hz > 0.0) or ((hx > 0.0 or hy > 0.0 or hz > 0.0) and br <= 0.0)
+
+    if is_obb {
+      let cyaw = cos(Colliders.yaw[j])
+      let syaw = sin(Colliders.yaw[j])
+      let rel_x = ax - bx
+      let rel_z = az - bz
+      let lx = rel_x * cyaw - rel_z * syaw
+      let lz = rel_x * syaw + rel_z * cyaw
+      let qx = clamp(lx, -hx, hx)
+      let qz = clamp(lz, -hz, hz)
+      let ddx = lx - qx
+      let ddz = lz - qz
+      let s_lo = ay - cap_a
+      let s_hi = ay + cap_a
+      let b_lo = by - hy
+      let b_hi = by + hy
+      let mut ddy: f32 = 0.0
+      if s_lo > b_hi {
+        ddy = s_lo - b_hi
+      } else if s_hi < b_lo {
+        ddy = s_hi - b_lo
+      }
+      let d2 = ddx * ddx + ddy * ddy + ddz * ddz
+      if d2 < ar * ar {
+        let mut lnx: f32 = 0.0
+        let mut lny: f32 = 0.0
+        let mut lnz: f32 = 0.0
+        let mut pen: f32 = 0.0
+        if d2 > 0.000001 {
+          let d = sqrt(d2)
+          lnx = ddx / d
+          lny = ddy / d
+          lnz = ddz / d
+          pen = ar - d
+        } else {
+          let pen_x = hx - abs(lx)
+          let pen_up = b_hi - s_lo
+          let pen_down = s_hi - b_lo
+          let pen_y = min(pen_up, pen_down)
+          let sy_dir = select(1.0, -1.0, pen_down < pen_up)
+          let pen_z = hz - abs(lz)
+          if pen_x <= pen_z and (hy <= 0.0 or pen_x <= pen_y) {
+            lnx = select(1.0, -1.0, lx < 0.0)
+            pen = pen_x + ar
+          } else if hy > 0.0 and pen_y <= pen_x and pen_y <= pen_z {
+            lny = sy_dir
+            pen = pen_y + ar
+          } else {
+            lnz = select(1.0, -1.0, lz < 0.0)
+            pen = pen_z + ar
+          }
+        }
+        if pen > best_pen {
+          best_pen = pen
+          best_nx = lnx * cyaw + lnz * syaw
+          best_ny = lny
+          best_nz = -lnx * syaw + lnz * cyaw
+          best_idx = j
+        }
+      }
+    } else {
+      let sample_y = clamp(by, ay - cap_a, ay + cap_a)
+      let dx = ax - bx
+      let dy = sample_y - by
+      let dz = az - bz
+      let min_d = ar + br
+      let d2 = dx * dx + dy * dy + dz * dz
+      if d2 < min_d * min_d {
+        let mut nx: f32 = 1.0
+        let mut ny: f32 = 0.0
+        let mut nz: f32 = 0.0
+        let mut pen: f32 = min_d
+        if d2 > 0.000001 {
+          let d = sqrt(d2)
+          nx = dx / d
+          ny = dy / d
+          nz = dz / d
+          pen = min_d - d
+        }
+        if pen > best_pen {
+          best_pen = pen
+          best_nx = nx
+          best_ny = ny
+          best_nz = nz
+          best_idx = j
+        }
+      }
+    }
+  }
+
+  CharPushOut.len = u32(1)
+  CharPushOut.hit[0] = select(u32(0), u32(1), best_idx >= 0)
+  CharPushOut.nx[0] = best_nx
+  CharPushOut.ny[0] = best_ny
+  CharPushOut.nz[0] = best_nz
+  CharPushOut.pen[0] = best_pen
+  CharPushOut.col_idx[0] = clamp(best_idx, -1, col_cap)
+  return best_idx >= 0
+}
+
+// Downward SOLID-only raycast (checks Colliders.prop_flags & 1) against rotated OBB & sphere colliders.
+// Writes winning hit into RayHit[0] and returns collider index or -1.
+fn char_raycast_solid_down(ox: f32, oy: f32, oz: f32, max_t: f32, mask: u32) -> i32 {
+  let col_cap = i32(Colliders.cap)
+  let mut count = i32(Colliders.len)
+  if count > col_cap {
+    count = col_cap
+  }
+  let mut best_t: f32 = max_t + 1.0
+  let mut best_nx: f32 = 0.0
+  let mut best_ny: f32 = 1.0
+  let mut best_nz: f32 = 0.0
+  let mut best_idx: i32 = -1
+
+  for j in 0..count {
+    if (Colliders.layer[j] & mask) == u32(0) {
+      continue
+    }
+    if (Colliders.prop_flags[j] & u32(1)) == u32(0) {
+      continue
+    }
+    let bx = Colliders.pos_x[j]
+    let by = Colliders.pos_y[j]
+    let bz = Colliders.pos_z[j]
+    let hx = Colliders.half_x[j]
+    let hy = Colliders.half_y[j]
+    let hz = Colliders.half_z[j]
+    let br = Colliders.radius[j]
+    let is_obb = (hx > 0.0 and hz > 0.0) or ((hx > 0.0 or hy > 0.0 or hz > 0.0) and br <= 0.0)
+
+    if is_obb {
+      let cyaw = cos(Colliders.yaw[j])
+      let syaw = sin(Colliders.yaw[j])
+      let rx = ox - bx
+      let rz = oz - bz
+      let lx = rx * cyaw - rz * syaw
+      let lz = rx * syaw + rz * cyaw
+      if abs(lx) <= hx and abs(lz) <= hz {
+        let top_y = by + hy
+        let bot_y = by - hy
+        if oy >= bot_y {
+          let t = max(oy - top_y, 0.0)
+          if t <= max_t and t < best_t {
+            best_t = t
+            best_nx = 0.0
+            best_ny = 1.0
+            best_nz = 0.0
+            best_idx = j
+          }
+        }
+      }
+    } else if br > 0.0 {
+      let dx = ox - bx
+      let dz = oz - bz
+      let h2 = dx * dx + dz * dz
+      let r2 = br * br
+      if h2 <= r2 {
+        let dy_cap = sqrt(max(r2 - h2, 0.0))
+        let top_y = by + dy_cap
+        if oy >= by - dy_cap {
+          let t = max(oy - top_y, 0.0)
+          if t <= max_t and t < best_t {
+            let hy_hit = oy - t
+            let inv_r = 1.0 / br
+            best_t = t
+            best_nx = dx * inv_r
+            best_ny = (hy_hit - by) * inv_r
+            best_nz = dz * inv_r
+            best_idx = j
+          }
+        }
+      }
+    }
+  }
+
+  RayHit.len = u32(1)
+  if best_idx >= 0 {
+    RayHit.hit[0] = u32(1)
+    RayHit.t[0] = best_t
+    RayHit.px[0] = ox
+    RayHit.py[0] = oy - best_t
+    RayHit.pz[0] = oz
+    RayHit.nx[0] = best_nx
+    RayHit.ny[0] = best_ny
+    RayHit.nz[0] = best_nz
+    RayHit.collider_idx[0] = clamp(best_idx, -1, col_cap)
+    RayHit.owner_idx[0] = Colliders.owner_idx[clamp(best_idx, 0, col_cap - 1)]
+  } else {
+    RayHit.hit[0] = u32(0)
+    RayHit.t[0] = 0.0
+    RayHit.px[0] = ox
+    RayHit.py[0] = oy
+    RayHit.pz[0] = oz
+    RayHit.nx[0] = 0.0
+    RayHit.ny[0] = 0.0
+    RayHit.nz[0] = 0.0
+    RayHit.collider_idx[0] = -1
+    RayHit.owner_idx[0] = -1
+  }
+  return clamp(best_idx, -1, col_cap)
+}
+
+fn step_character_controller(idx: u32, move_x_in: f32, move_z_in: f32, jump_pressed: u32, dt_in: f32) {
+  if idx >= CharState.cap {
+    return
+  }
+  let dt = clamp(dt_in, 0.0, 0.1)
+  let r = max(CharParams.radius[0], 0.05)
+  let hh = max(CharParams.half_height[0], r)
+  let max_spd = max(CharParams.max_speed[0], 0.0)
+  let is2d = CharParams.is_2d[0] != u32(0)
+  let mask = CharParams.solid_mask[0]
+  let slope_cos = CharParams.max_slope_cos[0]
+  let step_h = max(CharParams.step_height[0], 0.0)
+
+  let mut px = CharState.px[idx]
+  let mut py = CharState.py[idx]
+  let mut pz = CharState.pz[idx]
+  let mut vx = CharState.vx[idx]
+  let mut vy = CharState.vy[idx]
+  let mut vz = select(CharState.vz[idx], 0.0, is2d)
+  let mut grounded = CharState.grounded[idx]
+  let mut coyote = CharState.coyote_timer[idx]
+  let mut jbuf = CharState.jump_buf_timer[idx]
+  let mut gnx = CharState.ground_nx[idx]
+  let mut gny = CharState.ground_ny[idx]
+  let mut gnz = CharState.ground_nz[idx]
+
+  // Timers: coyote time & jump buffer
+  if grounded != u32(0) {
+    coyote = CharParams.coyote_time[0]
+  } else {
+    coyote = max(coyote - dt, 0.0)
+  }
+  if jump_pressed != u32(0) {
+    jbuf = CharParams.jump_buffer[0]
+  } else {
+    jbuf = max(jbuf - dt, 0.0)
+  }
+
+  // Horizontal wish velocity
+  let mx = move_x_in
+  let mz = select(move_z_in, 0.0, is2d)
+  let mlen = sqrt(mx * mx + mz * mz)
+  let wish_x = select(mx, mx / max(mlen, 0.0001), mlen > 1.0) * max_spd
+  let wish_z = select(mz, mz / max(mlen, 0.0001), mlen > 1.0) * max_spd
+
+  let accel = select(CharParams.air_accel[0], CharParams.accel[0], grounded != u32(0))
+  if mlen > 0.001 {
+    let dvx = wish_x - vx
+    let dvz = wish_z - vz
+    let dv_len = sqrt(dvx * dvx + dvz * dvz)
+    let max_dv = accel * dt
+    if dv_len <= max_dv or dv_len < 0.0001 {
+      vx = wish_x
+      vz = wish_z
+    } else {
+      vx += (dvx / dv_len) * max_dv
+      vz += (dvz / dv_len) * max_dv
+    }
+  } else if grounded != u32(0) {
+    let hspd = sqrt(vx * vx + vz * vz)
+    let drop = CharParams.friction[0] * dt
+    if hspd <= drop or hspd < 0.0001 {
+      vx = 0.0
+      vz = 0.0
+    } else {
+      let scale = (hspd - drop) / hspd
+      vx *= scale
+      vz *= scale
+    }
+  }
+
+  // Consume jump if grounded or within coyote window, and pressed now or within jump buffer
+  let can_jump = grounded != u32(0) or coyote > 0.0
+  let wants_jump = jump_pressed != u32(0) or jbuf > 0.0
+  if wants_jump and can_jump {
+    vy = CharParams.jump_speed[0]
+    grounded = u32(0)
+    coyote = 0.0
+    jbuf = 0.0
+  }
+
+  // Gravity + terminal fall speed clamp
+  let max_fall = max(CharParams.max_fall_speed[0], 1.0)
+  vy = max(vy - CharParams.gravity[0] * dt, -max_fall)
+
+  // Subdivided move-and-slide to prevent tunneling through thin floors/walls on fast falls
+  let move_dist = sqrt(vx * vx + vy * vy + vz * vz) * dt
+  let max_step = max(r * 0.5, 0.1)
+  let substeps = clamp(i32(ceil(move_dist / max_step)), 1, 8)
+  let sub_dt = dt / f32(substeps)
+  let mut now_grounded: u32 = u32(0)
+  let mut did_step: u32 = u32(0)
+
+  for _sub in 0..substeps {
+    let orig_y = py
+    let orig_z = pz
+    px += vx * sub_dt
+    py += vy * sub_dt
+    pz += vz * sub_dt
+    if is2d {
+      pz = orig_z
+    }
+
+    // Iterative move-and-slide depenetration (4 passes per substep)
+    for iter in 0..4 {
+      let hit = char_find_deepest_overlap(px, py, pz, r, hh, mask)
+      if not hit {
+        break
+      }
+      let nx = CharPushOut.nx[0]
+      let ny = CharPushOut.ny[0]
+      let nz = CharPushOut.nz[0]
+      let pen = CharPushOut.pen[0]
+
+      // Attempt step-up once on wall hit if previously grounded & step_height > 0
+      if iter == 0 and did_step == u32(0) and (grounded != u32(0) or now_grounded != u32(0)) and step_h > 0.001 and ny < slope_cos and ny > -0.25 {
+        let step_y = orig_y + step_h
+        let blocked_up = char_find_deepest_overlap(px, step_y, pz, r, hh, mask)
+        if not blocked_up {
+          let h_nlen = sqrt(nx * nx + nz * nz)
+          let probe_push = r + 0.05
+          let probe_x = px - select(0.0, (nx / max(h_nlen, 0.0001)) * probe_push, h_nlen > 0.001)
+          let probe_z = pz - select(0.0, (nz / max(h_nlen, 0.0001)) * probe_push, h_nlen > 0.001 and not is2d)
+          let feet_y = step_y - hh + r
+          let ray_hit = char_raycast_solid_down(probe_x, feet_y, probe_z, step_h + r + 0.05, mask)
+          let orig_feet = orig_y - hh
+          if ray_hit >= 0 and RayHit.ny[0] >= slope_cos and RayHit.py[0] > orig_feet + 0.01 and RayHit.py[0] <= orig_feet + step_h + 0.01 {
+            let target_y = RayHit.py[0] + hh + 0.001
+            if not char_find_deepest_overlap(px, target_y, pz, r, hh, mask) {
+              py = target_y
+              if vy < 0.0 {
+                vy = 0.0
+              }
+              now_grounded = u32(1)
+              gnx = RayHit.nx[0]
+              gny = RayHit.ny[0]
+              gnz = RayHit.nz[0]
+              did_step = u32(1)
+              continue
+            }
+          }
+        }
+      }
+
+      // Push out along contact normal
+      px += nx * (pen + 0.0005)
+      py += ny * (pen + 0.0005)
+      if not is2d {
+        pz += nz * (pen + 0.0005)
+      }
+
+      // Slide velocity along contact plane (remove inward component)
+      let vn = vx * nx + vy * ny + vz * nz
+      if vn < 0.0 {
+        vx -= vn * nx
+        vy -= vn * ny
+        if not is2d {
+          vz -= vn * nz
+        }
+      }
+
+      if ny >= slope_cos {
+        now_grounded = u32(1)
+        gnx = nx
+        gny = ny
+        gnz = nz
+      }
+    }
+  }
+
+  // Short downward SOLID ground probe to keep grounded state stable on gentle slopes
+  if now_grounded == u32(0) and vy <= 0.0 {
+    let probe_len = hh + 0.06
+    let rh = char_raycast_solid_down(px, py, pz, probe_len, mask)
+    if rh >= 0 and RayHit.ny[0] >= slope_cos and RayHit.t[0] <= probe_len {
+      now_grounded = u32(1)
+      gnx = RayHit.nx[0]
+      gny = RayHit.ny[0]
+      gnz = RayHit.nz[0]
+    }
+  }
+
+  CharState.px[idx] = px
+  CharState.py[idx] = py
+  CharState.pz[idx] = pz
+  CharState.vx[idx] = vx
+  CharState.vy[idx] = vy
+  CharState.vz[idx] = vz
+  CharState.grounded[idx] = now_grounded
+  CharState.coyote_timer[idx] = coyote
+  CharState.jump_buf_timer[idx] = jbuf
+  CharState.ground_nx[idx] = gnx
+  CharState.ground_ny[idx] = gny
+  CharState.ground_nz[idx] = gnz
+}

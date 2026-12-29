@@ -11,6 +11,7 @@ import {
 } from "../../core/scene/environment.ts";
 import { HULL_LAYOUT as SLAB_LAYOUT } from "../../core/slab.hull?wasm";
 import type { PbrMaterialBank } from "./material_bank.ts";
+import { bakeMegaBufGlobalIndices } from "./tex_pack.ts";
 import rawPbrShader, {
   ENTRY_BINDINGS as RAW_PBR_ENTRY_BINDINGS,
   ENTRY_POINTS as RAW_PBR_ENTRY_POINTS,
@@ -96,19 +97,6 @@ function writeDefaultSingleTransform(device: GPUDevice, buf: GPUBuffer): void {
   device.queue.writeBuffer(buf, flagsOff, new Uint32Array([0xffffffff]));
 }
 
-function bakeGlobalMeshIndices(megaBuf: MegaBufBuildResult): Uint32Array {
-  const out = new Uint32Array(megaBuf.indices.length);
-  out.set(megaBuf.indices);
-  for (const m of megaBuf.manifest.meshes) {
-    if (m.vertexOffset === 0) continue;
-    for (let i = 0; i < m.indexCount; i++) {
-      const idx = m.indexOffset + i;
-      out[idx] = ((out[idx] ?? 0) + m.vertexOffset) >>> 0;
-    }
-  }
-  return out;
-}
-
 /** Creates a transactional First-Principles PBR mesh render pass with runtime Look Cartridge switching. */
 export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   const { device, megaBuf, materialBank } = opts;
@@ -133,7 +121,6 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   }
 
   const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
-  const MAX_DRAW_SLOTS = 64;
   const owned: GPUBuffer[] = [];
   let sceneUniformBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
   let skinBuf: GPUBuffer | null = null;
@@ -185,7 +172,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     }
     device.queue.writeBuffer(indicesBuf, 0, new Uint32Array([megaBuf.manifest.totalIndices >>> 0, 0]));
     if (megaBuf.indices.byteLength > 0) {
-      const bakedIndices = bakeGlobalMeshIndices(megaBuf);
+      const bakedIndices = bakeMegaBufGlobalIndices(megaBuf);
       device.queue.writeBuffer(indicesBuf, mi.columns.idx.relOffset, bakedIndices.buffer, bakedIndices.byteOffset, bakedIndices.byteLength);
     }
 
@@ -256,8 +243,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   let disposed = false;
 
   const writeSlotBindGroup = (matOverride: number): GPUBindGroup => {
-    const slot = allocSlot(slotCursor);
-    slotCursor = (slotCursor + 1) % MAX_DRAW_SLOTS;
+    const slot = allocSlot(slotCursor++);
     // PbrFrameOptsUniform alphabetical std140 layout: draw0 @ 0..3, flags0 @ 4..7.
     optsScratch[0] = 0;
     optsScratch[1] = 0;
@@ -286,6 +272,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     },
     update(env, updateOpts) {
       if (disposed) return;
+      slotCursor = 0;
       writeSceneUniforms(sceneScratch, env);
       device.queue.writeBuffer(sceneUniformBuf, 0, sceneScratch.buffer, sceneScratch.byteOffset, sceneScratch.byteLength);
       if (updateOpts?.alpha !== undefined) lastAlpha = Math.max(0, Math.min(1, updateOpts.alpha));

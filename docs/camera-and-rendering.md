@@ -84,7 +84,7 @@ CPU-side frustum helpers are also available in `core/render/frustum.ts`: `extrac
 ## Render Targets, Debug Lines, Timing & Projection
 
 ### `core/render/targets.ts`
-`createCoreRenderTargets(device, width, height, format, msaaCount = 4, opts?)` allocates `depth24plus` + optional 4× MSAA color textures transactionally (zero leaks on failure). Pass `{ sampleableDepth: true }` when depth needs `TEXTURE_BINDING` usage (soft particles, SSAO, water depth fade). Tear down with `destroyCoreRenderTargets(targets)`.
+`createCoreRenderTargets(device, width, height, format, msaaCount = 4, opts?)` allocates depth + optional 4× MSAA color textures transactionally (zero leaks on failure). Pass `{ sampleableDepth: true }` for `TEXTURE_BINDING` usage, or `{ depthFormat: "depth32float", copyableDepth: true }` (with `msaaCount: 1`) when copying depth into `parts/post/` (`createPostPass`) for Sobel depth outlines. Tear down with `destroyCoreRenderTargets(targets)`.
 
 ### `core/render/debug.ts`
 `createDebugLinePass({ device, targetFormat, sampleCount?, depthFormat?, depthCompare? })` renders up to `DebugDraws.cap` (default `512`) world-space line segments straight from `core/slab.hull`'s `DebugDraws` bytes via `debug.hull?render`:

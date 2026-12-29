@@ -1,0 +1,190 @@
+// GPU-instanced batched 2D & 2.5D sprite + tilemap renderer (`gpu hull Sprites[4096]`).
+// Supports ortho2d, 2.5D billboards/upright sprites, atlas diffuse + optional normal-map relighting
+// sharing `SceneUniforms` and `Lights[64]`. Zero hand-written `.wgsl` files.
+
+use "../../core/scene/uniforms.hull"
+use "../pbr/brdf.hull"
+use "../lighting/lights.hull"
+
+uniform hull SpriteFrameU[1] {
+  // xyz: camera right basis, w: mode (0=2D_XY, 1=2.5D_billboard, 2=2.5D_upright_Y)
+  cam_right: Vec4
+  // xyz: camera up basis, w: light_count
+  cam_up: Vec4
+  // x: encode_srgb (0/1), y: use_lighting (0/1), z: alpha_cutoff, w: reserved
+  flags0: Vec4
+}
+
+gpu hull Sprites[4096] {
+  // xyz: world position, w: rotation radians
+  pos_rot: [4096]Vec4
+  // xy: width/height, z: diffuse_layer, w: normal_layer (< 0 disables normal map)
+  size_layer: [4096]Vec4
+  // rgba linear tint
+  tint: [4096]Vec4
+  // xy: uv_min, zw: uv_size
+  uv_rect: [4096]Vec4
+}
+
+gpu hull SpriteTexLayers[128] {
+  layer_flags: [128]u32
+  tex_height: [128]u32
+  tex_width: [128]u32
+  texel_offset: [128]u32
+}
+
+gpu hull SpriteTexels[262144] {
+  rgba: [262144]u32
+}
+
+@varying
+struct SpriteVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) wp: Vec3
+  @location(1) uv: Vec2
+  @location(2) tint: Vec4
+  @location(3) layers: Vec4
+  @location(4) basis_right: Vec3
+  @location(5) basis_up: Vec3
+}
+
+@shared
+fn sprite_srgb_ch(c: f32) -> f32 {
+  let x = clamp(c, 0.0, 1.0)
+  return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045)
+}
+
+@gpu_fn
+fn sprite_sample_atlas(
+  uv: Vec2,
+  layer_idx: u32,
+  layers: SpriteTexLayers,
+  texels: SpriteTexels,
+) -> Vec4 {
+  let lid = min(layer_idx, u32(layers.cap) - u32(1))
+  let w = max(layers.tex_width[lid], u32(1))
+  let h = max(layers.tex_height[lid], u32(1))
+  let base = layers.texel_offset[lid]
+  let lflags = layers.layer_flags[lid]
+  let is_srgb = (lflags & u32(1)) != u32(0)
+  let ix = u32(clamp(i32(floor(clamp(uv.x, 0.0, 0.99999) * f32(w))), 0, i32(w) - 1))
+  let iy = u32(clamp(i32(floor(clamp(uv.y, 0.0, 0.99999) * f32(h))), 0, i32(h) - 1))
+  let idx = min(base + iy * w + ix, u32(texels.cap) - u32(1))
+  let raw = unpack4x8unorm(texels.rgba[idx])
+  if is_srgb {
+    return Vec4(sprite_srgb_ch(raw.x), sprite_srgb_ch(raw.y), sprite_srgb_ch(raw.z), raw.a)
+  }
+  return raw
+}
+
+@vertex
+fn vs_sprites(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  u: SceneUniforms,
+  sf: SpriteFrameU,
+  sp: Sprites,
+) -> SpriteVsOut {
+  let si = min(ii, u32(sp.cap) - u32(1))
+  let corner = vi % u32(6)
+  let mut lx: f32 = -0.5
+  let mut ly: f32 = -0.5
+  let mut u0: f32 = 0.0
+  let mut v0: f32 = 1.0
+  if corner == u32(1) {
+    lx = 0.5
+    ly = -0.5
+    u0 = 1.0
+    v0 = 1.0
+  } else if corner == u32(2) or corner == u32(4) {
+    lx = 0.5
+    ly = 0.5
+    u0 = 1.0
+    v0 = 0.0
+  } else if corner == u32(5) {
+    lx = -0.5
+    ly = 0.5
+    u0 = 0.0
+    v0 = 0.0
+  }
+
+  let pr = sp.pos_rot[si]
+  let sl = sp.size_layer[si]
+  let uvr = sp.uv_rect[si]
+  let tint = sp.tint[si]
+
+  let cr = cos(pr.w)
+  let sr = sin(pr.w)
+  let sx = lx * sl.x
+  let sy = ly * sl.y
+  let rx = sx * cr - sy * sr
+  let ry = sx * sr + sy * cr
+
+  let mode = u32(max(sf.cam_right.w + 0.5, 0.0))
+  let mut right = Vec3(1.0, 0.0, 0.0)
+  let mut up = Vec3(0.0, 1.0, 0.0)
+  if mode == u32(1) {
+    let r_len = length(sf.cam_right.xyz)
+    let u_len = length(sf.cam_up.xyz)
+    right = select(Vec3(1.0, 0.0, 0.0), sf.cam_right.xyz / max(r_len, 0.0001), r_len > 0.0001)
+    up = select(Vec3(0.0, 1.0, 0.0), sf.cam_up.xyz / max(u_len, 0.0001), u_len > 0.0001)
+  } else if mode == u32(2) {
+    let rxz = Vec3(sf.cam_right.x, 0.0, sf.cam_right.z)
+    let r_len = length(rxz)
+    right = select(Vec3(1.0, 0.0, 0.0), rxz / max(r_len, 0.0001), r_len > 0.0001)
+    up = Vec3(0.0, 1.0, 0.0)
+  }
+
+  let wp = pr.xyz + right * rx + up * ry
+  let cp = u.view_proj * Vec4(wp, 1.0)
+  let uv = Vec2(uvr.x + u0 * uvr.z, uvr.y + v0 * uvr.w)
+  let rot_right = right * cr + up * sr
+  let rot_up = up * cr - right * sr
+  let flip_x_sign = select(1.0, -1.0, uvr.z < 0.0)
+  return SpriteVsOut(cp, wp, uv, tint, Vec4(sl.z, sl.w, flip_x_sign, 0.0), rot_right, rot_up)
+}
+
+@fragment
+fn fs_sprites(
+  fin: SpriteVsOut,
+  u: SceneUniforms,
+  sf: SpriteFrameU,
+  layers: SpriteTexLayers,
+  texels: SpriteTexels,
+  lights: Lights,
+) -> Vec4 {
+  let diff_layer = i32(floor(fin.layers.x + 0.5))
+  let mut col = fin.tint
+  if diff_layer >= 0 and u32(diff_layer) < u32(layers.cap) {
+    let tex = sprite_sample_atlas(fin.uv, u32(diff_layer), layers, texels)
+    col = col * tex
+  }
+  if col.a < sf.flags0.z {
+    discard
+  }
+
+  let mut out_lin = col.rgb
+  if sf.flags0.y > 0.5 {
+    let face_n = normalize(cross(fin.basis_right, fin.basis_up))
+    let mut n = face_n
+    let nrm_layer = i32(floor(fin.layers.y + 0.5))
+    if nrm_layer >= 0 and u32(nrm_layer) < u32(layers.cap) {
+      let ns = sprite_sample_atlas(fin.uv, u32(nrm_layer), layers, texels).xyz * 2.0 - Vec3(1.0)
+      let tx = ns.x * select(1.0, -1.0, fin.layers.z < 0.0)
+      n = normalize(fin.basis_right * tx + fin.basis_up * ns.y + face_n * max(ns.z, 0.05))
+    }
+    let to_cam = u.cam_pos_time.xyz - fin.wp
+    let v = to_cam / max(length(to_cam), 0.0001)
+    let key_dir = normalize(u.key_dir_intensity.xyz)
+    let key_rad = u.key_color_exposure.xyz * u.key_dir_intensity.w
+    let ndl = max(dot(n, key_dir), 0.0)
+    let hemi = mix(u.ambient_ground_fog_end.xyz, u.ambient_sky_fog_start.xyz, clamp(n.y * 0.5 + 0.5, 0.0, 1.0))
+    let dyn_l = pbr_eval_lights(fin.wp, n, v, col.rgb, 0.75, 0.0, u32(max(sf.cam_up.w, 0.0)), lights)
+    out_lin = col.rgb * (hemi + key_rad * ndl) + dyn_l
+    out_lin = pbr_aces_tonemap(out_lin, u.key_color_exposure.w)
+  }
+
+  let srgb = pbr_linear_to_srgb(out_lin)
+  let final_rgb = mix(out_lin, srgb, step(0.5, sf.flags0.x))
+  return Vec4(final_rgb, col.a)
+}
