@@ -130,8 +130,11 @@ export function createPostPass(opts: PostPassOptions): PostPass {
         { width: w, height: h, depthOrArrayLayers: 1 },
       );
 
-      const hasDepth = eOpts.depthTexture !== undefined && eOpts.depthTexture.format === "depth32float";
+      const hasDepth = eOpts.depthTexture !== undefined;
       if (hasDepth && eOpts.depthTexture) {
+        if (eOpts.depthTexture.format !== "depth32float") {
+          throw new Error(`PostPass: depthTexture format "${eOpts.depthTexture.format}" must be "depth32float"`);
+        }
         if (rowStride * h > dTbl.capacity) {
           throw new RangeError(`PostPass depth ${w}x${h} exceeds PostDepthBuf.cap (${dTbl.capacity})`);
         }
@@ -156,7 +159,8 @@ export function createPostPass(opts: PostPassOptions): PostPass {
       uScratch[9] = eOpts.timeSec ?? 0;
       uScratch[10] = isBgra ? 1.0 : 0.0;
       uScratch[11] = hasDepth ? 1.0 : 0.0;
-      uScratch[12] = w; uScratch[13] = h; uScratch[14] = rowStride; uScratch[15] = rowStride;
+      const targetIsSrgb = opts.format.endsWith("-srgb");
+      uScratch[12] = w; uScratch[13] = h; uScratch[14] = rowStride; uScratch[15] = targetIsSrgb ? 1.0 : 0.0;
       device.queue.writeBuffer(uniformBuf, 0, uScratch.buffer, uScratch.byteOffset, uScratch.byteLength);
 
       const pass = encoder.beginRenderPass({

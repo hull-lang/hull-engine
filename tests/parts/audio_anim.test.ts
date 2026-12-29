@@ -178,17 +178,17 @@ describe("parts/audio/bank.ts spatial SFX bank", () => {
     // Loaded buffer + decodeAndRegister + drainSoundEvents
     await bank.decodeAndRegister(42, new ArrayBuffer(22050));
     const ev: SlabSoundEventsView = {
-      len: 2,
+      len: 3,
       cap: 64,
-      sfx_id: new Uint32Array([42, 1]),
-      x: new Float32Array([1, -1]),
-      y: new Float32Array([0, 0]),
-      z: new Float32Array([0, 0]),
-      gain: new Float32Array([0.9, 0.7]),
-      pitch: new Float32Array([1.1, 0.95]),
+      sfx_id: new Uint32Array([42, 1, 1]),
+      x: new Float32Array([1, -1, 0]),
+      y: new Float32Array([0, 0, 0]),
+      z: new Float32Array([0, 0, 0]),
+      gain: new Float32Array([0.9, 0.7, 0.0]),
+      pitch: new Float32Array([1.1, 0.95, 1.0]),
     };
     mock.advance(1.0);
-    expect(bank.drainSoundEvents(ev)).toBe(2);
+    expect(bank.drainSoundEvents(ev)).toBe(2); // gain=0 event stays silent!
     expect(ev.len).toBe(0);
 
     // Deterministic pitch jitter with identical seeds
@@ -228,6 +228,12 @@ describe("parts/sprites/anim.ts & parts/lighting/shadow.ts math", () => {
       { position: [0, 0, 1], width: 1, height: 1, diffuseLayer: 0 },
     ], "z");
     expect(sorted.map((s) => s.position[2])).toEqual([-2, 1, 5]);
+    const sortedY = sortSpritesByDepth([
+      { position: [0, -2, 0], width: 1, height: 1, diffuseLayer: 0 },
+      { position: [0, 5, 0], width: 1, height: 1, diffuseLayer: 0 },
+      { position: [0, 1, 0], width: 1, height: 1, diffuseLayer: 0 },
+    ], "y");
+    expect(sortedY.map((s) => s.position[1])).toEqual([5, 1, -2]);
 
     // Parse real LDtk JSON via core/level/ldtk.ts and build tilemap sprites directly
     const ldtk = parseLdtkLevel({

@@ -138,7 +138,10 @@ fn vs_sprites(
   let wp = pr.xyz + right * rx + up * ry
   let cp = u.view_proj * Vec4(wp, 1.0)
   let uv = Vec2(uvr.x + u0 * uvr.z, uvr.y + v0 * uvr.w)
-  return SpriteVsOut(cp, wp, uv, tint, Vec4(sl.z, sl.w, 0.0, 0.0), right, up)
+  let rot_right = right * cr + up * sr
+  let rot_up = up * cr - right * sr
+  let flip_x_sign = select(1.0, -1.0, uvr.z < 0.0)
+  return SpriteVsOut(cp, wp, uv, tint, Vec4(sl.z, sl.w, flip_x_sign, 0.0), rot_right, rot_up)
 }
 
 @fragment
@@ -167,7 +170,8 @@ fn fs_sprites(
     let nrm_layer = i32(floor(fin.layers.y + 0.5))
     if nrm_layer >= 0 and u32(nrm_layer) < u32(layers.cap) {
       let ns = sprite_sample_atlas(fin.uv, u32(nrm_layer), layers, texels).xyz * 2.0 - Vec3(1.0)
-      n = normalize(fin.basis_right * ns.x + fin.basis_up * ns.y + face_n * max(ns.z, 0.05))
+      let tx = ns.x * select(1.0, -1.0, fin.layers.z < 0.0)
+      n = normalize(fin.basis_right * tx + fin.basis_up * ns.y + face_n * max(ns.z, 0.05))
     }
     let to_cam = u.cam_pos_time.xyz - fin.wp
     let v = to_cam / max(length(to_cam), 0.0001)

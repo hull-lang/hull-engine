@@ -7,6 +7,7 @@ import { SCENE_UNIFORMS_FLOATS, writeSceneUniforms, type SceneEnvironment } from
 import { HULL_LAYOUT as SLAB_LAYOUT } from "../../core/slab.hull?wasm";
 import type { PbrMaterialBank } from "../pbr/material_bank.ts";
 import { PBR_STYLE_IDS, type PbrDrawOptions, type PbrLookStyle, type PbrMeshUpdateOptions } from "../pbr/pass.ts";
+import { bakeMegaBufGlobalIndices } from "../pbr/tex_pack.ts";
 import { createLightBank, type LightBank } from "./lights.ts";
 import type { ShadowPass } from "./shadow.ts";
 import rawLitShader, {
@@ -86,16 +87,6 @@ function writeDefaultTransform(device: GPUDevice, buf: GPUBuffer): void {
   device.queue.writeBuffer(buf, tf.columns.flags.offset - tf.baseOffset, new Uint32Array([0xffffffff]));
 }
 
-function bakeIndices(megaBuf: MegaBufBuildResult): Uint32Array {
-  const out = new Uint32Array(megaBuf.indices.length);
-  out.set(megaBuf.indices);
-  for (const m of megaBuf.manifest.meshes) {
-    if (m.vertexOffset === 0) continue;
-    for (let i = 0; i < m.indexCount; i++) out[m.indexOffset + i] = ((out[m.indexOffset + i] ?? 0) + m.vertexOffset) >>> 0;
-  }
-  return out;
-}
-
 /** Creates a transactional PBR mesh pass composed with 3x3 PCF shadows and `Lights[64]` point/spot lights. */
 export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPass {
   const { device, megaBuf, materialBank, shadowPass } = opts;
@@ -118,7 +109,6 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
   }
 
   const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
-  const MAX_DRAW_SLOTS = 64;
   const owned: GPUBuffer[] = [];
   let ownedLights: LightBank | null = null;
   let sceneBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer, transformsBuf: GPUBuffer;
@@ -159,7 +149,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     }
     device.queue.writeBuffer(indicesBuf, 0, new Uint32Array([megaBuf.manifest.totalIndices >>> 0, 0]));
     if (megaBuf.indices.byteLength > 0) {
-      const baked = bakeIndices(megaBuf);
+      const baked = bakeMegaBufGlobalIndices(megaBuf);
       device.queue.writeBuffer(indicesBuf, mi.columns.idx.relOffset, baked.buffer, baked.byteOffset, baked.byteLength);
     }
 
@@ -234,8 +224,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
   let disposed = false;
 
   const writeSlot = (matOverride: number): GPUBindGroup => {
-    const slot = allocSlot(slotCursor);
-    slotCursor = (slotCursor + 1) % MAX_DRAW_SLOTS;
+    const slot = allocSlot(slotCursor++);
     optsScratch[0] = lightBank.lightCount;
     optsScratch[1] = shadowStrength;
     optsScratch[2] = matOverride;
@@ -261,6 +250,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     setStyle(next) { style = next; },
     update(env, uOpts) {
       if (disposed) return;
+      slotCursor = 0;
       writeSceneUniforms(sceneScratch, env);
       device.queue.writeBuffer(sceneBuf, 0, sceneScratch.buffer, sceneScratch.byteOffset, sceneScratch.byteLength);
       if (uOpts?.alpha !== undefined) lastAlpha = Math.max(0, Math.min(1, uOpts.alpha));

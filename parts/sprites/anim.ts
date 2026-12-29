@@ -69,12 +69,13 @@ export function getSpriteUvRect(cols: number, rows: number, frameIndex: number, 
   return [col * du, row * dv, du, dv];
 }
 
-/** Deterministically sorts sprites back-to-front by world Z (or Y in 2D) for clean alpha blending. */
+/** Deterministically sorts sprites back-to-front: ascending Z (RH Y-up `-Z` forward) or descending Y (Y-up 2D/2.5D). */
 export function sortSpritesByDepth(sprites: readonly SpriteInstance[], axis: "y" | "z" = "z"): SpriteInstance[] {
   const idx = axis === "y" ? 1 : 2;
+  const dir = axis === "y" ? -1 : 1;
   return sprites
     .map((s, i) => ({ s, i, key: s.position[idx] ?? 0 }))
-    .sort((a, b) => (a.key !== b.key ? a.key - b.key : a.i - b.i))
+    .sort((a, b) => (a.key !== b.key ? (a.key - b.key) * dir : a.i - b.i))
     .map((e) => e.s);
 }
 

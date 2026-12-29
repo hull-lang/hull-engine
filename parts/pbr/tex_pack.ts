@@ -1,7 +1,22 @@
 // Pure RGBA image resampling, ORM channel packing, and CPU NTC layer baking helpers for `parts/pbr`.
 
+import type { MegaBufBuildResult } from "../../core/mesh/codec.ts";
 import type { DecodedRgbaImage } from "../../core/mesh/textures.ts";
 import { evaluateNtcMaterialCpu, type NtcMaterialData } from "./ntc_codec.ts";
+
+/** Bakes per-mesh `vertexOffset` into a flat global `Uint32Array` index buffer for vertex-pulling shaders. */
+export function bakeMegaBufGlobalIndices(megaBuf: MegaBufBuildResult): Uint32Array {
+  const out = new Uint32Array(megaBuf.indices.length);
+  out.set(megaBuf.indices);
+  for (const m of megaBuf.manifest.meshes) {
+    if (m.vertexOffset === 0) continue;
+    for (let i = 0; i < m.indexCount; i++) {
+      const idx = m.indexOffset + i;
+      out[idx] = ((out[idx] ?? 0) + m.vertexOffset) >>> 0;
+    }
+  }
+  return out;
+}
 
 function linearToSrgbU8(c: number): number {
   const cl = Math.max(0, Math.min(1, c));

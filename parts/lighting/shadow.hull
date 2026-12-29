@@ -11,6 +11,8 @@ uniform hull ShadowUniforms[1] {
   light_vp: Mat4
   // x: map_size, y: depth_bias, z: normal_bias, w: row_stride_floats (256B-aligned bytesPerRow / 4)
   params0: Vec4
+  // x: render_alpha (0..1), y: force_visible (0/1), z: reserved, w: reserved
+  params1: Vec4
 }
 
 // Supports up to 2048x2048 depth32float shadow maps (4,194,304 f32s = 16 MiB).
@@ -21,6 +23,35 @@ gpu hull ShadowDepthBuf[4194304] {
 @varying
 struct ShadowVsOut {
   @builtin(position) clip_pos: Vec4
+}
+
+@gpu_fn
+fn shadow_xform_clip(
+  lp_in: Vec3,
+  t_idx: u32,
+  su: ShadowUniforms,
+  t: Transforms,
+) -> ShadowVsOut {
+  let ti = min(t_idx, u32(t.cap) - u32(1))
+  let fl = t.flags[ti]
+  let sc = select(0.0, t.scale[ti], fl != u32(0) or su.params1.y > 0.5)
+  let alpha = clamp(su.params1.x, 0.0, 1.0)
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let prev_yaw = t.prev_yaw[ti]
+  let raw_dyaw = t.yaw[ti] - prev_yaw
+  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
+  let yaw = prev_yaw + wrapped_dyaw * alpha
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+  let px = mix(t.prev_pos_x[ti], t.pos_x[ti], alpha)
+  let py = mix(t.prev_pos_y[ti], t.pos_y[ti], alpha)
+  let pz = mix(t.prev_pos_z[ti], t.pos_z[ti], alpha)
+  let lp = lp_in * sc
+  let wx = px + lp.x * cy + lp.z * sy
+  let wy = py + lp.y
+  let wz = pz - lp.x * sy + lp.z * cy
+  return ShadowVsOut(su.light_vp * Vec4(wx, wy, wz, 1.0))
 }
 
 @vertex
@@ -34,18 +65,25 @@ fn vs_shadow(
 ) -> ShadowVsOut {
   let idx_slot = min(vi, u32(mi.cap) - u32(1))
   let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
-  let ti = min(ii, u32(t.cap) - u32(1))
-  let fl = t.flags[ti]
-  let sc = select(0.0, t.scale[ti], fl != u32(0))
-  let yaw = t.yaw[ti]
-  let cy = cos(yaw)
-  let sy = sin(yaw)
-  let lp = mv.pos[v_idx].xyz * sc
-  let wx = t.pos_x[ti] + lp.x * cy + lp.z * sy
-  let wy = t.pos_y[ti] + lp.y
-  let wz = t.pos_z[ti] - lp.x * sy + lp.z * cy
-  let cp = su.light_vp * Vec4(wx, wy, wz, 1.0)
-  return ShadowVsOut(cp)
+  return shadow_xform_clip(mv.pos[v_idx].xyz, ii, su, t)
+}
+
+@vertex
+fn vs_shadow_skinned(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  su: ShadowUniforms,
+  t: Transforms,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+  sv: PbrSkinVerts,
+  bones: BoneMats,
+) -> ShadowVsOut {
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let s_idx = min(v_idx, u32(sv.cap) - u32(1))
+  let lp = skin_pos(mv.pos[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
+  return shadow_xform_clip(lp, ii, su, t)
 }
 
 @gpu_fn
@@ -162,8 +200,26 @@ fn fs_pbr_lit(
     fin.clip_pos.xy,
   )
   let light_count = u32(max(fo.draw0.x + 0.5, 0.0))
-  let dyn_lit = pbr_eval_lights(fin.wp, n, v, albedo_a.rgb, orm.y, orm.z, light_count, lights)
-  let lit = base_lit + dyn_lit
+  let dyn_raw = pbr_eval_lights(fin.wp, n, v, albedo_a.rgb, orm.y, orm.z, light_count, lights)
+  let mut lit = base_lit + dyn_raw
+  if style_id == u32(1) {
+    // Quantize dynamic light contribution into cel bands matching toon look
+    let dl = max(max(dyn_raw.x, dyn_raw.y), dyn_raw.z)
+    let q_dl = floor(min(dl, 4.0) * 3.0 + 0.4) / 3.0
+    lit = base_lit + select(Vec3(0.0), dyn_raw * (q_dl / max(dl, 0.0001)), dl > 0.02)
+  } else if style_id == u32(2) {
+    // Apply PS1 4x4 Bayer ordered dither + 5-bit RGB quantization over combined lighting
+    let px = u32(max(floor(fin.clip_pos.x), 0.0))
+    let py = u32(max(floor(fin.clip_pos.y), 0.0))
+    let dither = (pbr_bayer4x4(px, py) - 0.5) / 31.0
+    let dithered = clamp(lit + Vec3(dither), Vec3(0.0), Vec3(1.0))
+    lit = floor(dithered * 31.0 + Vec3(0.5)) / 31.0
+  } else if style_id == u32(3) {
+    // 4-step quantized dynamic lighting matching pixel_25d ramp
+    let dl = max(max(dyn_raw.x, dyn_raw.y), dyn_raw.z)
+    let q_dl = floor(min(dl, 4.0) * 4.0 + 0.35) * 0.25
+    lit = base_lit + select(Vec3(0.0), dyn_raw * (q_dl / max(dl, 0.0001)), dl > 0.01)
+  }
 
   let dist = distance(u.cam_pos_time.xyz, fin.wp)
   let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)

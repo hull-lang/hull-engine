@@ -9,17 +9,17 @@ uniform hull PostUniforms[1] {
   fx1: Vec4
   // x: shake_amount, y: time_sec, z: is_bgra (0=rgba, 1=bgra), w: has_depth (0/1)
   fx2: Vec4
-  // x: width, y: height, z: color_row_u32, w: depth_row_f32
+  // x: width, y: height, z: row_stride_elems (256B-aligned bytesPerRow / 4), w: target_is_srgb (0/1)
   size0: Vec4
 }
 
-// Up to 1024x1024 offscreen buffers by default; override via `.config.hull` `capacities`.
-gpu hull PostColorBuf[1048576] {
-  rgba: [1048576]u32
+// Covers up to 1920x1080 (2,073,600 px) by default; override via `.config.hull` `capacities`.
+gpu hull PostColorBuf[2097152] {
+  rgba: [2097152]u32
 }
 
-gpu hull PostDepthBuf[1048576] {
-  depth: [1048576]f32
+gpu hull PostDepthBuf[2097152] {
+  depth: [2097152]f32
 }
 
 @varying
@@ -69,7 +69,7 @@ fn fs_post(
   let w = i32(max(u.size0.x, 1.0))
   let h = i32(max(u.size0.y, 1.0))
   let row_c = u32(max(u.size0.z, f32(w)))
-  let row_d = u32(max(u.size0.w, f32(w)))
+  let row_d = row_c
 
   // Optional pixel-grid quantization
   let pix_sz = u.fx1.y
@@ -158,5 +158,9 @@ fn fs_post(
   // Hit-flash pulse
   let flash = clamp(u.fx1.w, 0.0, 1.0)
   col = mix(col, Vec3(1.0, 0.22, 0.16), flash * 0.65)
-  return Vec4(clamp(col, Vec3(0.0), Vec3(1.0)), 1.0)
+  let cl = clamp(col, Vec3(0.0), Vec3(1.0))
+  // If output render target is *-srgb, convert sRGB-space bytes to linear so hardware encode avoids double-gamma
+  let lin = Vec3(pow(cl.x, 2.2), pow(cl.y, 2.2), pow(cl.z, 2.2))
+  let out_rgb = mix(cl, lin, step(0.5, u.size0.w))
+  return Vec4(out_rgb, 1.0)
 }

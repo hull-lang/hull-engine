@@ -30,7 +30,7 @@ pbrPass.draw(renderPass, "hero_mesh", instanceCount);
 `parts/lighting/` extends `parts/pbr/` with dynamic local lights and a single-pass texel-snapped directional shadow map (zero `.wgsl`, `0/0/0` GPU leaks):
 
 - **`parts/lighting/lights.{hull,ts}` (`createLightBank`)**: `gpu hull Lights[64]` SoA table supporting point and spot lights (`pbr_light_attenuation`, `pbr_eval_lights`) evaluated with `parts/pbr/brdf.hull` Cook-Torrance GGX.
-- **`parts/lighting/shadow.{hull,ts}` (`createShadowPass`, `computeTexelSnappedLightViewProj`)**: Single-pass `depth32float` directional shadow map (up to `2048×2048`) with texel-snapped orthographic frustum, GPU-to-GPU copy into `ShadowDepthBuf`, and `@gpu_fn shadow_pcf_3x3`.
+- **`parts/lighting/shadow.{hull,ts}` (`createShadowPass`, `computeTexelSnappedLightViewProj`)**: Single-pass `depth32float` directional shadow map (up to `2048×2048`) with texel-snapped orthographic frustum, render-alpha interpolation, optional GPU skinning (`vs_shadow_skinned`), GPU-to-GPU copy into `ShadowDepthBuf`, and `@gpu_fn shadow_pcf_3x3`.
 - **`parts/lighting/lit_pbr.ts` (`createLitPbrMeshPass`)**: Drop-in PBR mesh pass (`vs_pbr_mesh*` + `fs_pbr_lit`) composing `PbrMaterialBank` + `ShadowPass` + `LightBank` across all 4 Look Cartridges (`pbr | toon | ps1 | pixel_25d`).
 
 ## GPU-Instanced 2D/2.5D Sprites & LDtk Tilemaps (`parts/sprites/`)
@@ -55,7 +55,7 @@ Deterministic, rollback-safe 3D/2.5D/2D kinematic character controller (`CharPar
 ## SDF 2D HUD & Depth-Aware Post-Processing (`parts/ui/`, `parts/post/`)
 
 - **`parts/ui/hud.{hull,ts}` & `font.ts` (`createHudPass`)**: Single-draw instanced SDF 2D HUD (`gpu hull HudQuads[2048]`) supporting rounded rects, borders, progress bars, circles/reticles, and a built-in 8×8 ASCII bitmap font (`HudFontGlyphs`) that renders identically in browsers and headless Dawn VQA (`0/0/0` leaks).
-- **`parts/post/post.{hull,ts}` (`createPostPass`)**: Full-screen post-process pass consuming offscreen color (`rgba8unorm`/`bgra8unorm`, `COPY_SRC`) + optional `depth32float` depth with toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization, vignette, and hit-flash / chromatic shake driven by `Camera.shake`.
+- **`parts/post/post.{hull,ts}` (`createPostPass`)**: Full-screen post-process pass consuming offscreen color (`rgba8unorm`/`bgra8unorm`, `COPY_SRC`) + optional `depth32float` depth with toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization, vignette, and hit-flash / chromatic shake driven by `Camera.shake`. Default `PostColorBuf`/`PostDepthBuf` capacity is `2,097,152` pixels (up to `1920×1080`); resize via `.config.hull` `capacities` for higher resolutions.
 
 ## Atmosphere (`parts/atmosphere/`)
 

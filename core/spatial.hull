@@ -118,9 +118,35 @@ fn spatial_query_radius(qx: f32, qy: f32, qz: f32, radius: f32) -> i32 {
   let ecap = i32(SpatialEntries.cap)
   let hcap = i32(SpatialHits.cap)
   let mut hits: i32 = 0
-  let span_x = clamp(max_cx - min_cx + 1, 1, 64)
-  let span_y = clamp(max_cy - min_cy + 1, 1, 64)
-  let span_z = clamp(max_cz - min_cz + 1, 1, 64)
+  let raw_x = max_cx - min_cx + 1
+  let raw_y = max_cy - min_cy + 1
+  let raw_z = max_cz - min_cz + 1
+  let use_linear = raw_x > 16 or raw_y > 16 or raw_z > 16 or (raw_x * raw_y * raw_z) > 512
+
+  if use_linear {
+    let mut n_entries = i32(SpatialGridCfg.entry_count[0])
+    if n_entries > ecap {
+      n_entries = ecap
+    }
+    for i in 0..n_entries {
+      let dx = SpatialEntries.px[i] - qx
+      let dy = select(0.0, SpatialEntries.py[i] - qy, is3d)
+      let dz = SpatialEntries.pz[i] - qz
+      let d2 = dx * dx + dy * dy + dz * dz
+      let sum_r = r + SpatialEntries.radius[i]
+      if d2 <= sum_r * sum_r and hits < hcap {
+        SpatialHits.entity_id[hits] = SpatialEntries.entity_id[i]
+        SpatialHits.dist_sq[hits] = d2
+        hits += 1
+      }
+    }
+    SpatialHits.len = u32(clamp(hits, 0, hcap))
+    return clamp(hits, 0, hcap)
+  }
+
+  let span_x = clamp(raw_x, 1, 16)
+  let span_y = clamp(raw_y, 1, 16)
+  let span_z = clamp(raw_z, 1, 16)
 
   for oy in 0..span_y {
     let cy = min_cy + oy

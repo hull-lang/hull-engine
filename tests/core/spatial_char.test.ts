@@ -64,7 +64,7 @@ type i32 = number;
 
 interface CharHarnessProgram {
   tables: {
-    CharParams: { is_2d: Uint32Array; step_height: Float32Array; max_slope_cos: Float32Array };
+    CharParams: { is_2d: Uint32Array; step_height: Float32Array; max_slope_cos: Float32Array; jump_buffer: Float32Array; coyote_time: Float32Array };
     CharState: {
       px: Float32Array; py: Float32Array; pz: Float32Array;
       vx: Float32Array; vy: Float32Array; vz: Float32Array;
@@ -74,6 +74,7 @@ interface CharHarnessProgram {
   actions: {
     reset_scene(mode2d: u32): void;
     add_box(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32): void;
+    add_trigger(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32): void;
     spawn_player(x: f32, y: f32, z: f32): void;
     step_player(mx: f32, mz: f32, jump: u32, dt: f32): void;
     step_tick(): void;
@@ -148,6 +149,20 @@ pub action step_tick() {
       for (let i = 0; i < prog.tables.SpatialHits.len; i++) hits3d.push(prog.tables.SpatialHits.entity_id[i] ?? -1);
       expect(hits3d.sort((a, b) => a - b)).toEqual([1, 4]);
 
+      // Large-radius / huge-outlier linear fallback never drops hits
+      prog.actions.reset_grid(1.0, 0);
+      prog.actions.add_entity(1, 0, 0, 0, 0);
+      prog.actions.add_entity(2, 500, 0, 0, 100);
+      prog.actions.add_entity(3, -30, 0, 0, 0.5);
+      prog.actions.add_entity(4, 30, 0, 0, 0.5);
+      prog.actions.query_point(0, 0, 0, 1.0);
+      expect(prog.tables.SpatialHits.len).toBe(1);
+      expect(prog.tables.SpatialHits.entity_id[0]).toBe(1);
+      prog.actions.query_point(0, 0, 0, 64.0);
+      const wide: number[] = [];
+      for (let i = 0; i < prog.tables.SpatialHits.len; i++) wide.push(prog.tables.SpatialHits.entity_id[i] ?? -1);
+      expect(wide.sort((a, b) => a - b)).toEqual([1, 3, 4]);
+
       // Rollback & reset-leak determinism check via `hull run`
       const rb = runHull(h.dir, [
         "run", "src/harness.hull",
@@ -204,6 +219,15 @@ pub action reset_default() {
 
 pub action add_box(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32) {
   add_box_impl(x, y, z, hx, hy, hz)
+}
+
+pub action add_trigger(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32) {
+  let idx = i32(Colliders.len)
+  if idx >= i32(Colliders.cap) {
+    return
+  }
+  add_box_impl(x, y, z, hx, hy, hz)
+  Colliders.prop_flags[idx] = u32(0)
 }
 
 pub action spawn_player(x: f32, y: f32, z: f32) {
@@ -288,7 +312,30 @@ pub action step_tick() {
       expect(prog.tables.CharState.pz[0]).toBeCloseTo(3.5, 5);
       expect(prog.tables.CharState.px[0]).toBeGreaterThan(0.5);
 
-      // 5. Rollback & reset-leak check via `hull run`
+      // 5. Regression checks: 30 Hz thin-floor drop (no tunnel), non-solid trigger never grounds, jump_buffer=0 works
+      prog.actions.reset_scene(0);
+      prog.actions.add_box(0, -0.05, 0, 20, 0.05, 20); // thin 0.1m floor top at y=0
+      prog.actions.spawn_player(0, 24.0, 0);
+      for (let i = 0; i < 120; i++) prog.actions.step_player(0, 0, 0, 1 / 30);
+      expect(prog.tables.CharState.py[0]).toBeGreaterThan(0.8);
+      expect(prog.tables.CharState.grounded[0]).toBe(1);
+
+      // Zero jump_buffer & coyote_time still allow grounded jump
+      prog.tables.CharParams.jump_buffer[0] = 0;
+      prog.tables.CharParams.coyote_time[0] = 0;
+      prog.actions.step_player(0, 0, 1, dt);
+      expect(prog.tables.CharState.vy[0]).toBeGreaterThan(7.0);
+
+      // Non-solid trigger (prop_flags=0) never grounds or grants jump
+      prog.actions.reset_scene(0);
+      prog.actions.add_trigger(0, -0.5, 0, 20, 0.5, 20);
+      prog.actions.spawn_player(0, 0.92, 0);
+      prog.actions.step_player(0, 0, 0, dt);
+      expect(prog.tables.CharState.grounded[0]).toBe(0);
+      prog.actions.step_player(0, 0, 1, dt);
+      expect(prog.tables.CharState.vy[0]).toBeLessThan(0);
+
+      // 6. Rollback & reset-leak check via `hull run`
       const rb = runHull(h.dir, [
         "run", "src/harness.hull",
         "--rollback-check=reset_default:step_tick:30:6",

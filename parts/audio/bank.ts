@@ -313,7 +313,7 @@ export function createSpatialAudioBank(opts: SpatialAudioBankOptions = {}): Spat
         const id = events.sfx_id[i] ?? 0;
         const g = events.gain[i] ?? 1;
         const p = events.pitch[i] ?? 1;
-        if (play(id, [events.x[i] ?? 0, events.y[i] ?? 0, events.z[i] ?? 0], g > 0 ? g : 1, p > 0 ? p : 1)) {
+        if (play(id, [events.x[i] ?? 0, events.y[i] ?? 0, events.z[i] ?? 0], g, p > 0 ? p : 1)) {
           played++;
         }
       }

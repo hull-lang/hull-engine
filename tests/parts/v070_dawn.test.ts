@@ -186,6 +186,11 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       const centerPoint = samplePx(pointLitImg, w, 32, 32);
       expect(centerPoint[0]).toBeGreaterThan(centerShadow[0] + 40);
       expect(centerPoint[0]).toBeGreaterThan(centerPoint[2] + 30);
+
+      // Pass 3: PS1 look cartridge switches cleanly with shadows + dynamic lights
+      litPass.setStyle("ps1");
+      const ps1Img = await renderFrame();
+      expect(samplePx(ps1Img, w, 32, 32)[0]).toBeGreaterThan(20);
     } finally {
       destroyCoreRenderTargets(targets);
       colorTex.destroy();
@@ -197,22 +202,24 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
   });
 
   test("parts/sprites/, parts/ui/, and parts/post/ render cleanly on Dawn with 0/0/0 leaks", async () => {
-    if (!device || !server) return;
+    if (!device || !server) throw new Error("Dawn unavailable");
+    const dev = device;
     const lightMod = await server.ssrLoadModule("/parts/lighting/lights.ts");
     const spriteMod = await server.ssrLoadModule("/parts/sprites/sprites.ts");
     const hudMod = await server.ssrLoadModule("/parts/ui/hud.ts");
     const postMod = await server.ssrLoadModule("/parts/post/post.ts");
 
     const w = 64, h = 64;
-    const lights = lightMod.createLightBank(device);
+    const lights = lightMod.createLightBank(dev);
     const sprites = spriteMod.createSpritePass({
-      device, format: "rgba8unorm", lightBank: lights, mode: "2d", useLighting: true, depthFormat: "depth32float", msaaCount: 1,
+      device: dev, format: "rgba8unorm", lightBank: lights, mode: "2d", useLighting: true, depthFormat: "depth32float", msaaCount: 1,
     });
-    const hud = hudMod.createHudPass({ device, format: "rgba8unorm", msaaCount: 1 });
-    const post = postMod.createPostPass({ device, format: "rgba8unorm" });
-    const offscreen = device.createTexture({ size: [w, h, 1], format: "rgba8unorm", usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC });
-    const finalTex = device.createTexture({ size: [w, h, 1], format: "rgba8unorm", usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC });
-    const targets = createCoreRenderTargets(device, w, h, "rgba8unorm", 1, { depthFormat: "depth32float", copyableDepth: true });
+    const hud = hudMod.createHudPass({ device: dev, format: "rgba8unorm", msaaCount: 1 });
+    const post = postMod.createPostPass({ device: dev, format: "rgba8unorm" });
+    const offscreen = dev.createTexture({ size: [w, h, 1], format: "rgba8unorm", usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC });
+    const finalTex = dev.createTexture({ size: [w, h, 1], format: "rgba8unorm", usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC });
+    const badDepth = dev.createTexture({ size: [w, h, 1], format: "depth24plus", usage: TEX_RENDER_ATTACHMENT });
+    const targets = createCoreRenderTargets(dev, w, h, "rgba8unorm", 1, { depthFormat: "depth32float", copyableDepth: true });
 
     try {
       // 1. Sprite atlas (white albedo + tilted normal map) illuminated by blue-ish point light
@@ -238,8 +245,15 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       const spCenter = samplePx(spritePx, w, 32, 32);
       expect(spCenter[2]).toBeGreaterThan(80); // blue point-lit sprite visible
 
+      // Fail-fast on non-depth32float depth texture
+      const encBad = dev.createCommandEncoder();
+      expect(() => post.encode(encBad, {
+        colorTexture: offscreen, depthTexture: badDepth, targetView: finalTex.createView(), width: w, height: h,
+      })).toThrow(/depth32float/);
+      encBad.finish();
+
       // 2. PostPass: depth Sobel outline + bloom + pixelSize + hitFlash + shake (and single-flight guard)
-      const enc2 = device.createCommandEncoder();
+      const enc2 = dev.createCommandEncoder();
       post.encode(enc2, {
         colorTexture: offscreen,
         depthTexture: targets.depthTexture,
@@ -288,6 +302,7 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       expect(yellowGlyphPixels).toBeGreaterThan(20);
     } finally {
       destroyCoreRenderTargets(targets);
+      badDepth.destroy();
       finalTex.destroy();
       offscreen.destroy();
       post.dispose();
