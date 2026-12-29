@@ -10,7 +10,7 @@ use "./surface.hull"
 use "./brdf.hull"
 
 uniform hull PbrFrameOpts[1] {
-  // x: vertex_offset, y: index_offset, z: material_override (<0 uses Transforms.flags), w: reserved
+  // x: reserved, y: reserved, z: material_override (<0 uses Transforms.flags / default_mat_id), w: reserved
   draw0: Vec4
   // x: encode_srgb (0/1), y: render_alpha (0..1), z: style_id (0=pbr,1=toon,2=ps1,3=pixel_25d), w: default_mat_id
   flags0: Vec4
@@ -46,8 +46,8 @@ fn pbr_unpack_vcolor(packed_f: f32) -> Vec4 {
   if packed == u32(0) {
     return Vec4(1.0, 1.0, 1.0, 1.0)
   }
-  let raw = unpack4x8unorm(packed)
-  return Vec4(pbr_srgb_to_linear(raw.rgb), raw.a)
+  // Core GLB/MegaBuf vertex colors are already packed in linear RGBA8.
+  return unpack4x8unorm(packed)
 }
 
 @gpu_fn
@@ -91,12 +91,15 @@ fn pbr_build_vs_out(
   let wn_len = length(wn_raw)
   let wn = select(Vec3(0.0, 1.0, 0.0), wn_raw / max(wn_len, 0.0001), wn_len > 0.0001)
 
-  let mat_from_tf = select(u32(max(fo.flags0.w, 0.0)), fl, fl > u32(0))
+  let def_mat = u32(max(fo.flags0.w, 0.0))
+  let use_default_mat = fl == u32(0) or fl == u32(4294967295)
+  let mat_from_tf = select(fl, def_mat, use_default_mat)
   let mat_id = select(mat_from_tf, u32(fo.draw0.z), fo.draw0.z >= 0.0)
   let wp = Vec3(wx, wy, wz)
   let cp = u.view_proj * Vec4(wp, 1.0)
+  let has_vcol = select(0.0, 1.0, bitcast_u32(uvc.z) != u32(0))
   let vcol = pbr_unpack_vcolor(uvc.z)
-  return PbrVsOut(cp, wp, wn, Vec4(uvc.x, uvc.y, f32(mat_id), 0.0), vcol)
+  return PbrVsOut(cp, wp, wn, Vec4(uvc.x, uvc.y, f32(mat_id), has_vcol), vcol)
 }
 
 @vertex
@@ -109,10 +112,8 @@ fn vs_pbr_mesh(
   mv: PbrMeshVerts,
   mi: PbrMeshIndices,
 ) -> PbrVsOut {
-  let idx_off = u32(max(fo.draw0.y, 0.0))
-  let vtx_off = u32(max(fo.draw0.x, 0.0))
-  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
-  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
   let t_idx = min(ii, u32(t.cap) - u32(1))
   return pbr_build_vs_out(mv.pos[v_idx].xyz, mv.nrm[v_idx].xyz, mv.uvc[v_idx], t_idx, u, fo, t)
 }
@@ -128,10 +129,8 @@ fn vs_pbr_mesh_culled(
   mv: PbrMeshVerts,
   mi: PbrMeshIndices,
 ) -> PbrVsOut {
-  let idx_off = u32(max(fo.draw0.y, 0.0))
-  let vtx_off = u32(max(fo.draw0.x, 0.0))
-  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
-  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
   let vis_slot = min(ii, u32(vis.cap) - u32(1))
   let t_idx = min(vis.indices[vis_slot], u32(t.cap) - u32(1))
   return pbr_build_vs_out(mv.pos[v_idx].xyz, mv.nrm[v_idx].xyz, mv.uvc[v_idx], t_idx, u, fo, t)
@@ -149,10 +148,8 @@ fn vs_pbr_mesh_skinned(
   sv: PbrSkinVerts,
   bones: BoneMats,
 ) -> PbrVsOut {
-  let idx_off = u32(max(fo.draw0.y, 0.0))
-  let vtx_off = u32(max(fo.draw0.x, 0.0))
-  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
-  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
   let s_idx = min(v_idx, u32(sv.cap) - u32(1))
   let t_idx = min(ii, u32(t.cap) - u32(1))
   let lp = skin_pos(mv.pos[v_idx].xyz, sv.joints[s_idx], sv.weights[s_idx], bones)
@@ -173,10 +170,8 @@ fn vs_pbr_mesh_skinned_culled(
   sv: PbrSkinVerts,
   bones: BoneMats,
 ) -> PbrVsOut {
-  let idx_off = u32(max(fo.draw0.y, 0.0))
-  let vtx_off = u32(max(fo.draw0.x, 0.0))
-  let idx_slot = min(idx_off + vi, u32(mi.cap) - u32(1))
-  let v_idx = min(vtx_off + mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
   let s_idx = min(v_idx, u32(sv.cap) - u32(1))
   let vis_slot = min(ii, u32(vis.cap) - u32(1))
   let t_idx = min(vis.indices[vis_slot], u32(t.cap) - u32(1))
@@ -204,8 +199,11 @@ fn fs_pbr_mesh(
 
   let mat_id = min(u32(max(fin.uv_mat.z + 0.5, 0.0)), u32(mats.cap) - u32(1))
   let flags = mats.mat_flags[mat_id]
+  if (flags & u32(32)) == u32(0) and not front {
+    discard
+  }
   let uv = pbr_transform_uv(raw_uv, mats.emissive_uv[mat_id].w, mats.uv_xform[mat_id])
-  let albedo_a = pbr_eval_albedo_alpha(mat_id, uv, fin.vcolor, mats, layers, texels)
+  let albedo_a = pbr_eval_albedo_alpha(mat_id, uv, fin.vcolor, fin.uv_mat.w, mats, layers, texels)
 
   if (flags & u32(16)) != u32(0) and albedo_a.a < mats.pbr_factors[mat_id].w {
     discard

@@ -43,7 +43,7 @@ export interface NtcMaterialData {
 const F32_BUF = new Float32Array(1);
 const U32_BUF = new Uint32Array(F32_BUF.buffer);
 
-/** Converts a finite JS number to IEEE-754 binary16 (round-to-nearest-even). */
+/** Converts a finite JS number to IEEE-754 binary16 (exact round-to-nearest-even). */
 export function float32ToFloat16(val: number): number {
   if (!Number.isFinite(val)) return val !== val ? 0x7e00 : val > 0 ? 0x7c00 : 0xfc00;
   F32_BUF[0] = val;
@@ -53,8 +53,13 @@ export function float32ToFloat16(val: number): number {
   const mant = bits & 0x7fffff;
   if (exp <= 0) {
     if (exp < -10) return sign;
-    const m = (mant | 0x800000) >>> (1 - exp);
-    return sign | ((m + 0x1000 + ((m >>> 13) & 1)) >>> 13);
+    const shift = 14 - exp;
+    const full = mant | 0x800000;
+    const half = full >>> shift;
+    const rem = full & ((1 << shift) - 1);
+    const mid = 1 << (shift - 1);
+    const roundUp = rem > mid || (rem === mid && (half & 1) !== 0);
+    return sign | (half + (roundUp ? 1 : 0));
   }
   if (exp >= 31) return sign | 0x7c00;
   const rounded = mant + 0x0fff + ((mant >>> 13) & 1);
@@ -72,7 +77,7 @@ export function float16ToFloat32(h: number): number {
     let shift = 0;
     let mm = m;
     while ((mm & 0x0400) === 0) { mm <<= 1; shift++; }
-    U32_BUF[0] = s | ((127 - 15 - shift) << 23) | ((mm & 0x03ff) << 13);
+    U32_BUF[0] = s | ((127 - 14 - shift) << 23) | ((mm & 0x03ff) << 13);
     return F32_BUF[0] ?? 0;
   }
   if (e === 31) {

@@ -5,11 +5,12 @@
 fn pbr_d_ggx(ndh: f32, roughness: f32) -> f32 {
   let r = clamp(roughness, 0.04, 1.0)
   let a = r * r
-  let a2 = max(a * a, 0.00001)
+  let a2 = a * a
   let h = clamp(ndh, 0.0, 1.0)
-  let denom = h * h * (a2 - 1.0) + 1.0
+  let one_minus_h2 = (1.0 - h) * (1.0 + h)
+  let denom = h * h * a2 + one_minus_h2
   let pi: f32 = 3.14159265
-  return a2 / max(pi * denom * denom, 0.00001)
+  return a2 / max(pi * denom * denom, 0.000000000001)
 }
 
 @shared
@@ -104,7 +105,7 @@ fn pbr_env_hemisphere(
   return (kd * albedo * env_diff + f_env * env_spec * spec_att) * clamp(ao, 0.0, 1.0)
 }
 
-// Screen-space cotangent-frame normal perturbation (requires no precomputed vertex tangents).
+// Screen-space cotangent-frame normal perturbation (scale-invariant, requires no vertex tangents).
 @shared
 fn pbr_apply_normal_map(
   geo_n: Vec3,
@@ -116,12 +117,21 @@ fn pbr_apply_normal_map(
   normal_scale: f32,
 ) -> Vec3 {
   let n = normalize(geo_n)
-  let dp2perp = cross(dp2, n)
-  let dp1perp = cross(n, dp1)
-  let t_raw = dp2perp * duv1.x + dp1perp * duv2.x
-  let b_raw = dp2perp * duv1.y + dp1perp * duv2.y
+  let dp_scale = max(length(dp1), length(dp2))
+  let uv_scale = max(length(duv1), length(duv2))
+  if dp_scale <= 0.0000000001 or uv_scale <= 0.0000000001 {
+    return n
+  }
+  let ndp1 = dp1 / dp_scale
+  let ndp2 = dp2 / dp_scale
+  let nduv1 = duv1 / uv_scale
+  let nduv2 = duv2 / uv_scale
+  let dp2perp = cross(ndp2, n)
+  let dp1perp = cross(n, ndp1)
+  let t_raw = dp2perp * nduv1.x + dp1perp * nduv2.x
+  let b_raw = dp2perp * nduv1.y + dp1perp * nduv2.y
   let max_tb = max(dot(t_raw, t_raw), dot(b_raw, b_raw))
-  if max_tb <= 0.0000001 {
+  if max_tb <= 0.00000001 {
     return n
   }
   let invmax = 1.0 / sqrt(max_tb)

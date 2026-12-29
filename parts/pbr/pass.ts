@@ -65,9 +65,11 @@ export interface PbrMeshPassOptions {
 export interface PbrMeshUpdateOptions {
   readonly alpha?: number;
   readonly defaultMaterialId?: number;
-  readonly vertexOffset?: number;
-  readonly indexOffset?: number;
   readonly materialOverride?: number;
+}
+
+export interface PbrDrawOptions {
+  readonly materialId?: number;
 }
 
 export interface PbrMeshPass {
@@ -75,8 +77,8 @@ export interface PbrMeshPass {
   readonly disposed: boolean;
   setStyle(style: PbrLookStyle): void;
   update(env: SceneEnvironment, opts?: PbrMeshUpdateOptions): void;
-  draw(pass: GPURenderPassEncoder, mesh: MegaBufMeshDesc | string, instanceCount?: number, firstInstance?: number): void;
-  drawIndirect(pass: GPURenderPassEncoder, indirectBuffer: GPUBuffer, indirectOffset: number): void;
+  draw(pass: GPURenderPassEncoder, mesh: MegaBufMeshDesc | string, instanceCount?: number, firstInstance?: number, opts?: PbrDrawOptions): void;
+  drawIndirect(pass: GPURenderPassEncoder, indirectBuffer: GPUBuffer, indirectOffset: number, opts?: PbrDrawOptions): void;
   dispose(): void;
 }
 
@@ -90,7 +92,8 @@ function writeDefaultSingleTransform(device: GPUDevice, buf: GPUBuffer): void {
   const flagsOff = tf.columns.flags.offset - tf.baseOffset;
   device.queue.writeBuffer(buf, 0, new Uint32Array([1, 0, 0, 0]));
   device.queue.writeBuffer(buf, scaleOff, new Float32Array([1.0]));
-  device.queue.writeBuffer(buf, flagsOff, new Uint32Array([1]));
+  // 0xffffffff sentinel = visible transform inheriting PbrFrameOpts.defaultMaterialId
+  device.queue.writeBuffer(buf, flagsOff, new Uint32Array([0xffffffff]));
 }
 
 function bakeGlobalMeshIndices(megaBuf: MegaBufBuildResult): Uint32Array {
@@ -130,12 +133,36 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   }
 
   const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
+  const MAX_DRAW_SLOTS = 64;
   const owned: GPUBuffer[] = [];
-  let sceneUniformBuf: GPUBuffer, frameOptsBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
+  let sceneUniformBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
   let skinBuf: GPUBuffer | null = null;
   let transformsBuf: GPUBuffer;
   let pipeline: GPURenderPipeline;
-  let bindGroup: GPUBindGroup;
+  let vsBindings: ShaderBindingMap;
+  const baseResources: Record<string, GPUBindingResource> = {};
+  const frameOptBufs: GPUBuffer[] = [];
+  const slotBindGroups: GPUBindGroup[] = [];
+
+  const allocSlot = (slotIdx: number): { buf: GPUBuffer; bg: GPUBindGroup } => {
+    const existingBuf = frameOptBufs[slotIdx];
+    const existingBg = slotBindGroups[slotIdx];
+    if (existingBuf && existingBg) return { buf: existingBuf, bg: existingBg };
+    const buf = device.createBuffer({
+      label: `${tag}-frame-opts-${slotIdx}`,
+      size: RAW_PBR_STRUCT_SIZES.PbrFrameOptsUniform,
+      usage: BUF_UNIFORM | BUF_COPY_DST,
+    });
+    owned.push(buf);
+    const bg = createRenderBindGroup(
+      device, pipeline, vsBindings, PBR_ENTRY_BINDINGS.fs_pbr_mesh, 0,
+      { ...baseResources, _tbl_PbrFrameOpts: buf },
+      { label: `${tag}-bg-${slotIdx}` },
+    );
+    frameOptBufs[slotIdx] = buf;
+    slotBindGroups[slotIdx] = bg;
+    return { buf, bg };
+  };
 
   try {
     sceneUniformBuf = device.createBuffer({
@@ -144,13 +171,6 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       usage: BUF_UNIFORM | BUF_COPY_DST,
     });
     owned.push(sceneUniformBuf);
-
-    frameOptsBuf = device.createBuffer({
-      label: `${tag}-frame-opts`,
-      size: RAW_PBR_STRUCT_SIZES.PbrFrameOptsUniform,
-      usage: BUF_UNIFORM | BUF_COPY_DST,
-    });
-    owned.push(frameOptsBuf);
 
     vertsBuf = device.createBuffer({ label: `${tag}-verts`, size: mv.byteLength, usage: BUF_STORAGE | BUF_COPY_DST });
     owned.push(vertsBuf);
@@ -192,7 +212,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     const vsEntry = skinned
       ? (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
       : (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_culled : PBR_ENTRY_POINTS.vs_pbr_mesh);
-    const vsBindings = skinned
+    vsBindings = skinned
       ? (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
       : (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh);
 
@@ -202,30 +222,25 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       layout: "auto",
       vertex: { module, entryPoint: vsEntry },
       fragment: { module, entryPoint: PBR_ENTRY_POINTS.fs_pbr_mesh, targets: [{ format: opts.format }] },
-      primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: opts.cullMode ?? "back" },
+      // Default cullMode "none" lets fs_pbr_mesh enforce per-material PBR_MAT_FLAG.DOUBLE_SIDED.
+      primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: opts.cullMode ?? "none" },
       depthStencil: { format: opts.depthFormat ?? "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
       multisample: { count: opts.msaaCount ?? 4 },
     });
 
-    const resources: Record<string, GPUBindingResource> = {
-      _tbl_SceneUniforms: sceneUniformBuf,
-      _tbl_PbrFrameOpts: frameOptsBuf,
-      _tbl_Transforms: transformsBuf,
-      _tbl_PbrMeshVerts: vertsBuf,
-      _tbl_PbrMeshIndices: indicesBuf,
-      _tbl_PbrMaterials: materialBank.materialsBuffer,
-      _tbl_PbrTexLayers: materialBank.layersBuffer,
-      _tbl_PbrTexels: materialBank.texelsBuffer,
-    };
-    if (culled && opts.cullVisibleBuffer) resources["_tbl_CullVisible"] = opts.cullVisibleBuffer;
+    baseResources["_tbl_SceneUniforms"] = sceneUniformBuf;
+    baseResources["_tbl_Transforms"] = transformsBuf;
+    baseResources["_tbl_PbrMeshVerts"] = vertsBuf;
+    baseResources["_tbl_PbrMeshIndices"] = indicesBuf;
+    baseResources["_tbl_PbrMaterials"] = materialBank.materialsBuffer;
+    baseResources["_tbl_PbrTexLayers"] = materialBank.layersBuffer;
+    baseResources["_tbl_PbrTexels"] = materialBank.texelsBuffer;
+    if (culled && opts.cullVisibleBuffer) baseResources["_tbl_CullVisible"] = opts.cullVisibleBuffer;
     if (skinned && skinBuf && opts.boneMatsBuffer) {
-      resources["_tbl_PbrSkinVerts"] = skinBuf;
-      resources["_tbl_BoneMats"] = opts.boneMatsBuffer;
+      baseResources["_tbl_PbrSkinVerts"] = skinBuf;
+      baseResources["_tbl_BoneMats"] = opts.boneMatsBuffer;
     }
-
-    bindGroup = createRenderBindGroup(device, pipeline, vsBindings, PBR_ENTRY_BINDINGS.fs_pbr_mesh, 0, resources, {
-      label: `${tag}-bg`,
-    });
+    allocSlot(0);
   } catch (err) {
     for (let i = owned.length - 1; i >= 0; i--) { try { owned[i]?.destroy(); } catch { /* rollback */ } }
     throw err;
@@ -236,25 +251,25 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   let currentStyle: PbrLookStyle = opts.style ?? "pbr";
   let lastAlpha = 1.0;
   let lastDefaultMat = 0;
-  let lastVertexOffset = 0;
-  let lastIndexOffset = 0;
   let lastMatOverride = -1;
+  let slotCursor = 0;
   let disposed = false;
 
-  const uploadFrameOpts = (): void => {
+  const writeSlotBindGroup = (matOverride: number): GPUBindGroup => {
+    const slot = allocSlot(slotCursor);
+    slotCursor = (slotCursor + 1) % MAX_DRAW_SLOTS;
     // PbrFrameOptsUniform alphabetical std140 layout: draw0 @ 0..3, flags0 @ 4..7.
-    optsScratch[0] = lastVertexOffset;
-    optsScratch[1] = lastIndexOffset;
-    optsScratch[2] = lastMatOverride;
+    optsScratch[0] = 0;
+    optsScratch[1] = 0;
+    optsScratch[2] = matOverride;
     optsScratch[3] = 0;
     optsScratch[4] = encodeSrgb ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
     optsScratch[6] = PBR_STYLE_IDS[currentStyle];
     optsScratch[7] = lastDefaultMat;
-    device.queue.writeBuffer(frameOptsBuf, 0, optsScratch.buffer, optsScratch.byteOffset, optsScratch.byteLength);
+    device.queue.writeBuffer(slot.buf, 0, optsScratch.buffer, optsScratch.byteOffset, optsScratch.byteLength);
+    return slot.bg;
   };
-
-  uploadFrameOpts();
 
   const resolveMesh = (mesh: MegaBufMeshDesc | string): MegaBufMeshDesc => {
     if (typeof mesh !== "string") return mesh;
@@ -268,7 +283,6 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     get disposed() { return disposed; },
     setStyle(next) {
       currentStyle = next;
-      if (!disposed) uploadFrameOpts();
     },
     update(env, updateOpts) {
       if (disposed) return;
@@ -276,22 +290,21 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       device.queue.writeBuffer(sceneUniformBuf, 0, sceneScratch.buffer, sceneScratch.byteOffset, sceneScratch.byteLength);
       if (updateOpts?.alpha !== undefined) lastAlpha = Math.max(0, Math.min(1, updateOpts.alpha));
       if (updateOpts?.defaultMaterialId !== undefined) lastDefaultMat = updateOpts.defaultMaterialId;
-      if (updateOpts?.vertexOffset !== undefined) lastVertexOffset = updateOpts.vertexOffset;
-      if (updateOpts?.indexOffset !== undefined) lastIndexOffset = updateOpts.indexOffset;
       if (updateOpts?.materialOverride !== undefined) lastMatOverride = updateOpts.materialOverride;
-      uploadFrameOpts();
     },
-    draw(pass, mesh, instanceCount = 1, firstInstance = 0) {
+    draw(pass, mesh, instanceCount = 1, firstInstance = 0, drawOpts) {
       if (disposed || instanceCount <= 0) return;
       const desc = resolveMesh(mesh);
+      const bg = writeSlotBindGroup(drawOpts?.materialId ?? lastMatOverride);
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
+      pass.setBindGroup(0, bg);
       pass.draw(desc.indexCount, instanceCount, desc.indexOffset, firstInstance);
     },
-    drawIndirect(pass, indirectBuffer, indirectOffset) {
+    drawIndirect(pass, indirectBuffer, indirectOffset, drawOpts) {
       if (disposed) return;
+      const bg = writeSlotBindGroup(drawOpts?.materialId ?? lastMatOverride);
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
+      pass.setBindGroup(0, bg);
       pass.drawIndirect(indirectBuffer, indirectOffset);
     },
     dispose() {

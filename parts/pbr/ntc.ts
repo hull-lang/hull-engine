@@ -101,11 +101,18 @@ export function createNtcGpuDecoder(device: GPUDevice, opts: { readonly label?: 
   }
 
   const cfgScratch = new Float32Array(12);
+  const usedEncoders = new WeakSet<GPUCommandEncoder>();
   let disposed = false;
   return {
     get disposed() { return disposed; },
     decodeIntoTexels(encoder, data, texelsBuffer, decodeOpts) {
-      if (disposed) return;
+      if (disposed) throw new Error("NtcGpuDecoder has been disposed");
+      if (usedEncoders.has(encoder)) {
+        throw new Error(
+          "NtcGpuDecoder.decodeIntoTexels() called twice on the same GPUCommandEncoder; submit between decodes or create separate decoders",
+        );
+      }
+      usedEncoders.add(encoder);
       validateNtcData(data);
       const w = Math.max(1, Math.floor(decodeOpts.width));
       const h = Math.max(1, Math.floor(decodeOpts.height));

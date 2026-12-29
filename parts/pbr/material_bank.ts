@@ -9,7 +9,9 @@ import { bakeNtcLayersCpu, packOrmImages, resampleRgbaNearest } from "./tex_pack
 
 export type SurfaceSample = NtcSurfaceSample;
 
-export const PBR_MAT_FLAG = { FLAT: 1, TEXTURE_ARRAY: 2, PROCEDURAL: 4, NTC: 8, ALPHA_MASK: 16, DOUBLE_SIDED: 32 } as const;
+export const PBR_MAT_FLAG = {
+  FLAT: 1, TEXTURE_ARRAY: 2, PROCEDURAL: 4, NTC: 8, ALPHA_MASK: 16, DOUBLE_SIDED: 32, GLB_VCOLOR_BAKED: 64,
+} as const;
 export const PBR_LAYER_FLAG = { SRGB: 1, NEAREST: 2, CLAMP_U: 4, CLAMP_V: 8 } as const;
 export const PBR_NO_LAYER = 0xffffffff;
 
@@ -165,12 +167,22 @@ export function createPbrMaterialBank(device: GPUDevice, opts: PbrMaterialBankOp
     );
   };
 
-  const allocateLayer = (width: number, height: number, flags: number): { id: number; offset: number } => {
-    if (layerCount >= layTbl.capacity) throw new RangeError(`PbrTexLayers capacity (${layTbl.capacity}) exceeded`);
-    const pixels = width * height;
-    if (pixels <= 0 || texelCursor + pixels > texTbl.capacity) {
-      throw new RangeError(`PbrTexels capacity (${texTbl.capacity}) exceeded (need ${texelCursor + pixels})`);
+  const preflightCapacity = (matsNeeded: number, layersNeeded: number, texelsNeeded: number): void => {
+    if (materialCount + matsNeeded > matTbl.capacity) {
+      throw new RangeError(`PbrMaterials capacity (${matTbl.capacity}) exceeded (need ${materialCount + matsNeeded})`);
     }
+    if (layerCount + layersNeeded > layTbl.capacity) {
+      throw new RangeError(`PbrTexLayers capacity (${layTbl.capacity}) exceeded (need ${layerCount + layersNeeded})`);
+    }
+    if (texelsNeeded < 0 || texelCursor + texelsNeeded > texTbl.capacity) {
+      throw new RangeError(`PbrTexels capacity (${texTbl.capacity}) exceeded (need ${texelCursor + texelsNeeded})`);
+    }
+  };
+
+  const allocateLayer = (width: number, height: number, flags: number): { id: number; offset: number } => {
+    const pixels = width * height;
+    if (pixels <= 0) throw new RangeError(`Invalid layer dimensions (${width}x${height})`);
+    preflightCapacity(0, 1, pixels);
     const id = layerCount++;
     const offset = texelCursor;
     texelCursor += pixels;
@@ -223,16 +235,25 @@ export function createPbrMaterialBank(device: GPUDevice, opts: PbrMaterialBankOp
   };
 
   const addGlbMaterial = async (mat: GlbMaterial, images: readonly GlbImageSlice[]): Promise<number> => {
-    const decodeRef = async (ref: { readonly imageIndex: number } | undefined): Promise<DecodedRgbaImage | null> => {
-      if (!ref || ref.imageIndex < 0) return null;
-      const slice = images[ref.imageIndex];
-      return slice ? decodeGlbImageToRgba(slice) : null;
+    if (disposed) throw new Error("PbrMaterialBank has been disposed");
+    const decodeRef = async (ref: { readonly imageIndex: number } | undefined, slotName: string): Promise<DecodedRgbaImage | null> => {
+      if (!ref) return null;
+      const slice = ref.imageIndex >= 0 ? images[ref.imageIndex] : undefined;
+      if (!slice) {
+        throw new RangeError(`GLB material "${mat.name}" ${slotName} imageIndex=${ref.imageIndex} out of range (${images.length})`);
+      }
+      return decodeGlbImageToRgba(slice);
     };
     const [albImg, nrmImg, mrImg, occImg, emImg] = await Promise.all([
-      decodeRef(mat.baseColorTexture), decodeRef(mat.normalTexture),
-      decodeRef(mat.metallicRoughnessTexture), decodeRef(mat.occlusionTexture), decodeRef(mat.emissiveTexture),
+      decodeRef(mat.baseColorTexture, "baseColorTexture"), decodeRef(mat.normalTexture, "normalTexture"),
+      decodeRef(mat.metallicRoughnessTexture, "metallicRoughnessTexture"), decodeRef(mat.occlusionTexture, "occlusionTexture"),
+      decodeRef(mat.emissiveTexture, "emissiveTexture"),
     ]);
     const ormImg = packOrmImages(occImg, mrImg);
+    const imgs = [albImg, nrmImg, ormImg, emImg].filter((x): x is DecodedRgbaImage => x !== null);
+    const neededTexels = imgs.reduce((acc, im) => acc + im.width * im.height, 0);
+    preflightCapacity(1, imgs.length, neededTexels);
+
     const smp = mat.baseColorTexture?.sampler;
     const common = {
       nearest: smp?.magFilter === "nearest",
@@ -245,6 +266,7 @@ export function createPbrMaterialBank(device: GPUDevice, opts: PbrMaterialBankOp
     const emissiveLayer = emImg ? addTextureLayer(emImg, { ...common, srgb: true, arraySlot: "emissive" }) : PBR_NO_LAYER;
     const hasTex = albedoLayer !== PBR_NO_LAYER || normalLayer !== PBR_NO_LAYER || ormLayer !== PBR_NO_LAYER || emissiveLayer !== PBR_NO_LAYER;
     const flags = (hasTex ? PBR_MAT_FLAG.TEXTURE_ARRAY : PBR_MAT_FLAG.FLAT)
+      | PBR_MAT_FLAG.GLB_VCOLOR_BAKED
       | (mat.alphaMode === "MASK" ? PBR_MAT_FLAG.ALPHA_MASK : 0)
       | (mat.doubleSided ? PBR_MAT_FLAG.DOUBLE_SIDED : 0);
     const xform = mat.baseColorTexture?.transform;
@@ -261,6 +283,7 @@ export function createPbrMaterialBank(device: GPUDevice, opts: PbrMaterialBankOp
     const data = blob instanceof Uint8Array ? decodeNtcMaterial(blob) : blob;
     const w = Math.max(4, Math.floor(ntcOpts.width ?? 64));
     const h = Math.max(4, Math.floor(ntcOpts.height ?? 64));
+    preflightCapacity(1, 3, w * h * 3);
     const alb = allocateLayer(w, h, PBR_LAYER_FLAG.SRGB);
     const nrm = allocateLayer(w, h, 0);
     const orm = allocateLayer(w, h, 0);
@@ -276,9 +299,6 @@ export function createPbrMaterialBank(device: GPUDevice, opts: PbrMaterialBankOp
       device.queue.writeBuffer(texelsBuffer, texTbl.columns.rgba.relOffset + alb.offset * 4, baked.albedo.data.buffer, baked.albedo.data.byteOffset, baked.albedo.data.byteLength);
       device.queue.writeBuffer(texelsBuffer, texTbl.columns.rgba.relOffset + nrm.offset * 4, baked.normal.data.buffer, baked.normal.data.byteOffset, baked.normal.data.byteLength);
       device.queue.writeBuffer(texelsBuffer, texTbl.columns.rgba.relOffset + orm.offset * 4, baked.orm.data.buffer, baked.orm.data.byteOffset, baked.orm.data.byteLength);
-      uploadToArraySlot("albedo", baked.albedo);
-      uploadToArraySlot("normal", baked.normal);
-      uploadToArraySlot("orm", baked.orm);
     }
     return addFlatMaterial({
       baseColor: ntcOpts.baseColor ?? [1, 1, 1, 1], roughness: ntcOpts.roughness ?? 1.0,

@@ -8,6 +8,7 @@
 //   bit 3 (8):  NTC            - layers baked on-load by `parts/pbr/ntc.hull`
 //   bit 4 (16): ALPHA_MASK     - discard when alpha < pbr_factors.w
 //   bit 5 (32): DOUBLE_SIDED   - flip geometric normal on back-facing fragments
+//   bit 6 (64): GLB_VCOLOR_BAKED - vertex color already includes baseColorFactor (skip double multiply)
 //
 // PbrTexLayers.layer_flags bitmask:
 //   bit 0 (1): SRGB     - decode RGB from sRGB to linear
@@ -162,13 +163,15 @@ fn pbr_eval_albedo_alpha(
   mat_id: u32,
   uv: Vec2,
   vcolor: Vec4,
+  has_vcol: f32,
   mats: PbrMaterials,
   layers: PbrTexLayers,
   texels: PbrTexels,
 ) -> Vec4 {
   let mid = min(mat_id, u32(mats.cap) - u32(1))
   let flags = mats.mat_flags[mid]
-  let mut col = mats.base_color[mid] * vcolor
+  let skip_base = (flags & u32(64)) != u32(0) and has_vcol > 0.5
+  let mut col = select(mats.base_color[mid] * vcolor, vcolor, skip_base)
   let layer = mats.albedo_layer[mid]
   if layer < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0)) {
     let tex = pbr_sample_tex_layer(uv, layer, layers, texels)
