@@ -181,10 +181,8 @@ fn fs_pbr_lit(
   let shadow_str = clamp(fo.draw0.y, 0.0, 1.0)
   let shadow_vis = mix(1.0, shadow_pcf_3x3(fin.wp, geo_n, su, sbuf), shadow_str)
   let key_rad = u.key_color_exposure.xyz * (u.key_dir_intensity.w * shadow_vis)
-  let style_id = u32(max(fo.flags0.z + 0.5, 0.0))
 
-  let base_lit = shade_look(
-    style_id,
+  let base_lit = shade_pbr(
     n,
     v,
     key_dir,
@@ -197,29 +195,10 @@ fn fs_pbr_lit(
     orm.z,
     orm.x,
     emissive,
-    fin.clip_pos.xy,
   )
   let light_count = u32(max(fo.draw0.x + 0.5, 0.0))
   let dyn_raw = pbr_eval_lights(fin.wp, n, v, albedo_a.rgb, orm.y, orm.z, light_count, lights)
-  let mut lit = base_lit + dyn_raw
-  if style_id == u32(1) {
-    // Quantize dynamic light contribution into cel bands matching toon look
-    let dl = max(max(dyn_raw.x, dyn_raw.y), dyn_raw.z)
-    let q_dl = floor(min(dl, 4.0) * 3.0 + 0.4) / 3.0
-    lit = base_lit + select(Vec3(0.0), dyn_raw * (q_dl / max(dl, 0.0001)), dl > 0.02)
-  } else if style_id == u32(2) {
-    // Apply PS1 4x4 Bayer ordered dither + 5-bit RGB quantization over combined lighting
-    let px = u32(max(floor(fin.clip_pos.x), 0.0))
-    let py = u32(max(floor(fin.clip_pos.y), 0.0))
-    let dither = (pbr_bayer4x4(px, py) - 0.5) / 31.0
-    let dithered = clamp(lit + Vec3(dither), Vec3(0.0), Vec3(1.0))
-    lit = floor(dithered * 31.0 + Vec3(0.5)) / 31.0
-  } else if style_id == u32(3) {
-    // 4-step quantized dynamic lighting matching pixel_25d ramp
-    let dl = max(max(dyn_raw.x, dyn_raw.y), dyn_raw.z)
-    let q_dl = floor(min(dl, 4.0) * 4.0 + 0.35) * 0.25
-    lit = base_lit + select(Vec3(0.0), dyn_raw * (q_dl / max(dl, 0.0001)), dl > 0.01)
-  }
+  let lit = base_lit + dyn_raw
 
   let dist = distance(u.cam_pos_time.xyz, fin.wp)
   let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)

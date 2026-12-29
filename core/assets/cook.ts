@@ -26,6 +26,7 @@ export type CookViolationCode =
   | "nonFinitePosition"
   | "invalidNormal"
   | "invalidUv"
+  | "invalidColor"
   | "invalidCollider"
   | "maxBoundsExtent"
   | "groundingMinY"
@@ -190,7 +191,7 @@ function validateAssetEntry(entry: ResolvedAssetEntry, globalOpts: CookAssetsOpt
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  let badPos = false, badNorm = false, badUv = false;
+  let badPos = false, badNorm = false, badUv = false, badColor = false;
 
   for (let i = 0; i < vertexCount; i++) {
     const px = positions[i * 4] ?? 0, py = positions[i * 4 + 1] ?? 0, pz = positions[i * 4 + 2] ?? 0;
@@ -209,6 +210,12 @@ function validateAssetEntry(entry: ResolvedAssetEntry, globalOpts: CookAssetsOpt
     const u = uvsColors[i * 4] ?? 0, v = uvsColors[i * 4 + 1] ?? 0, matId = uvsColors[i * 4 + 3] ?? 0;
     if (!Number.isFinite(u) || !Number.isFinite(v) || !Number.isFinite(matId)) {
       if (!badUv) { badUv = true; fail("invalidUv", `vertex ${i} has non-finite UV/material lane (${u}, ${v}, mat=${matId})`); }
+    }
+    if (Number.isNaN(uvsColors[i * 4 + 2])) {
+      if (!badColor) {
+        badColor = true;
+        fail("invalidColor", `vertex ${i} has NaN float bits in packed uvsColors.z (use packRgba8Safe)`);
+      }
     }
   }
 

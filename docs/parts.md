@@ -2,15 +2,15 @@
 
 Every directory under `parts/` is opt-in and depends only on `core/`. Import only what your game needs.
 
-## First-Principles PBR, `hull-ntc` & Look Cartridges (`parts/pbr/`)
+## First-Principles PBR, `hull-ntc` & Custom Shader Hooks (`parts/pbr/`)
 
 `parts/pbr/` ships a 100% pure-`.hull` physically-based material pipeline (zero `.wgsl` files) built on `core/scene/uniforms.hull` (`SceneUniforms`), `core/mesh/codec.ts` (`MegaBuf`), and `core/mesh/glb_scene.ts` (`parseGlbScene`):
 
 - **`parts/pbr/surface.hull`**: Flat SoA `gpu hull PbrMaterials[256]`, `PbrTexLayers[256]`, and `PbrTexels[262144]` tables (resizable via `.config.hull` `capacities`) supporting flat factors, packed texture layers (sRGB/linear, bilinear/nearest, repeat/clamp), procedural modulation, `hull-ntc` baked layers, `ALPHA_MASK`, and `DOUBLE_SIDED`.
-- **`parts/pbr/brdf.hull`**: Pure `@shared fn` Cook-Torrance GGX PBR (`pbr_d_ggx`, `pbr_g_smith`, `pbr_f_schlick`, `pbr_direct_ggx`, `pbr_env_hemisphere`, `pbr_apply_normal_map`, `pbr_aces_tonemap`) plus four built-in Look Cartridges (`shade_pbr`, `shade_toon`, `shade_ps1` with 4×4 Bayer dithering + 5-bit RGB quantization, `shade_pixel_25d` quantized normal-lit ramp, and `shade_look`).
+- **`parts/pbr/brdf.hull`**: Pure `@shared fn` Cook-Torrance GGX PBR (`pbr_d_ggx`, `pbr_g_smith`, `pbr_f_schlick`, `pbr_direct_ggx`, `pbr_env_hemisphere`, `pbr_apply_normal_map`, `pbr_aces_tonemap`, `pbr_linear_to_srgb`, `pbr_bayer4x4`, and `shade_pbr`). Stylized shading (toon, PS1, pixel 2.5D, etc.) lives in game-level `.hull?render` shaders composed over these `@shared` building blocks.
 - **`parts/pbr/ntc.{hull,ts}` & `ntc_codec.ts`**: Pure `.hull` `v0.14.1` `@workgroup hull` + `f16`/`Vec4h` + `workgroup_barrier()` compute decoder (`decode_ntc_material`) that decodes 51 KB INT4 (`52,688 B`) / 99 KB INT8 (`101,840 B`) `hull-ntc` neural material blobs (`64×64×8` coarse + `128×128×4` fine latents + `12→32→32→8` `f16` MLP) into `PbrTexels` layers on load for zero per-frame fragment MLP ALU. Includes strict binary codec (`encodeNtcMaterial`, `decodeNtcMaterial`, `createConstantNtcMaterial`) and CPU reference evaluator (`evaluateNtcMaterialCpu`).
 - **`parts/pbr/material_bank.ts` (`createPbrMaterialBank`)**: Transactional material & `texture_2d_array` bank ingesting `GlbMaterial` + `GlbImageSlice` from `parseGlbScene`, flat materials, RGBA images, and `hull-ntc` blobs with atomic capacity preflight and `0/0/0` GPU leaks. Explicitly uploaded RGBA/GLB layers populate both `PbrTexels` and WebGPU `texture_2d_array` views; `addNtcMaterial` bakes directly into `PbrTexels` for zero-readback `.hull` consumption.
-- **`parts/pbr/pass.ts` & `mesh_pbr.hull` (`createPbrMeshPass`)**: Vertex-pulling MegaBuf + `Transforms` (+ optional `CullVisible` indirect draw & `BoneMats` GPU skinning), screen-space cotangent normal mapping (works without precomputed tangents), and zero-rebuild runtime `setStyle("pbr" | "toon" | "ps1" | "pixel_25d")` switching.
+- **`parts/pbr/pass.ts` & `mesh_pbr.hull` (`createPbrMeshPass`)**: Vertex-pulling MegaBuf + `Transforms` (+ optional `CullVisible` indirect draw & `BoneMats` GPU skinning), screen-space cotangent normal mapping (works without precomputed tangents), and an optional `shader` hook (`CustomPbrShaderHook`) + `userParam` float so games can plug in custom `.hull?render` fragment shaders while reusing engine bindings and vertex-pulling.
 
 ```ts
 import { createPbrMaterialBank } from "@hull-lang/engine/parts/pbr/material_bank";
@@ -18,9 +18,8 @@ import { createPbrMeshPass } from "@hull-lang/engine/parts/pbr/pass";
 
 const bank = createPbrMaterialBank(device);
 await bank.addGlbSceneMaterials(glbScene);
-const pbrPass = createPbrMeshPass({ device, format, megaBuf, materialBank: bank, style: "pbr" });
+const pbrPass = createPbrMeshPass({ device, format, megaBuf, materialBank: bank });
 
-pbrPass.setStyle("toon"); // runtime switch: "pbr" | "toon" | "ps1" | "pixel_25d"
 pbrPass.update(sceneEnv);
 pbrPass.draw(renderPass, "hero_mesh", instanceCount);
 ```
@@ -31,7 +30,7 @@ pbrPass.draw(renderPass, "hero_mesh", instanceCount);
 
 - **`parts/lighting/lights.{hull,ts}` (`createLightBank`)**: `gpu hull Lights[64]` SoA table supporting point and spot lights (`pbr_light_attenuation`, `pbr_eval_lights`) evaluated with `parts/pbr/brdf.hull` Cook-Torrance GGX.
 - **`parts/lighting/shadow.{hull,ts}` (`createShadowPass`, `computeTexelSnappedLightViewProj`)**: Single-pass `depth32float` directional shadow map (up to `2048×2048`) with texel-snapped orthographic frustum, render-alpha interpolation, optional GPU skinning (`vs_shadow_skinned`), GPU-to-GPU copy into `ShadowDepthBuf`, and `@gpu_fn shadow_pcf_3x3`.
-- **`parts/lighting/lit_pbr.ts` (`createLitPbrMeshPass`)**: Drop-in PBR mesh pass (`vs_pbr_mesh*` + `fs_pbr_lit`) composing `PbrMaterialBank` + `ShadowPass` + `LightBank` across all 4 Look Cartridges (`pbr | toon | ps1 | pixel_25d`).
+- **`parts/lighting/lit_pbr.ts` (`createLitPbrMeshPass`)**: Drop-in PBR mesh pass (`vs_pbr_mesh*` + `fs_pbr_lit`) composing `PbrMaterialBank` + `ShadowPass` + `LightBank`, with an optional `shader` hook (`CustomPbrShaderHook`) so user-space `.hull?render` shaders can replace `fs_pbr_lit` while inheriting shadow maps, `Lights[64]`, and material bindings.
 
 ## GPU-Instanced 2D/2.5D Sprites & LDtk Tilemaps (`parts/sprites/`)
 
@@ -55,7 +54,7 @@ Deterministic, rollback-safe 3D/2.5D/2D kinematic character controller (`CharPar
 ## SDF 2D HUD & Depth-Aware Post-Processing (`parts/ui/`, `parts/post/`)
 
 - **`parts/ui/hud.{hull,ts}` & `font.ts` (`createHudPass`)**: Single-draw instanced SDF 2D HUD (`gpu hull HudQuads[2048]`) supporting rounded rects, borders, progress bars, circles/reticles, and a built-in 8×8 ASCII bitmap font (`HudFontGlyphs`) that renders identically in browsers and headless Dawn VQA (`0/0/0` leaks).
-- **`parts/post/post.{hull,ts}` (`createPostPass`)**: Full-screen post-process pass consuming offscreen color (`rgba8unorm`/`bgra8unorm`, `COPY_SRC`) + optional `depth32float` depth with toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization, vignette, and hit-flash / chromatic shake driven by `Camera.shake`. Default `PostColorBuf`/`PostDepthBuf` capacity is `2,097,152` pixels (up to `1920×1080`); resize via `.config.hull` `capacities` for higher resolutions.
+- **`parts/post/post.{hull,ts}` (`createPostPass`, `clampPostResolution`, `POST_MAX_PIXELS`)**: Full-screen post-process pass consuming offscreen color (`rgba8unorm`/`bgra8unorm`, `COPY_SRC`) + optional `depth32float` depth with toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization, vignette, and hit-flash / chromatic shake driven by `Camera.shake`. Default `PostColorBuf`/`PostDepthBuf` capacity is `2,097,152` pixels (up to `1920×1080`); call `clampPostResolution(w, h)` on Retina/4K hosts or resize via `.config.hull` `capacities`.
 
 ## Atmosphere (`parts/atmosphere/`)
 

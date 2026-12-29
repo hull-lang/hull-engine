@@ -13,6 +13,28 @@ import rawPostShader, {
 export const postShader: string = rawPostShader;
 export const POST_ENTRY_POINTS: { readonly vs_post: "vs_post"; readonly fs_post: "fs_post" } = RAW_POST_POINTS;
 export const POST_ENTRY_BINDINGS: { readonly vs_post: ShaderBindingMap; readonly fs_post: ShaderBindingMap } = RAW_POST_BINDINGS;
+export const POST_MAX_PIXELS: number = RAW_POST_TABLES.PostColorBuf.capacity;
+
+/** Clamps `(width, height)` proportionally so its 256B-aligned row stride fits inside `PostColorBuf.cap` (safe on 4K/5K Retina). */
+export function clampPostResolution(width: number, height: number, maxPixels: number = POST_MAX_PIXELS): readonly [number, number] {
+  const safeMax = Number.isFinite(maxPixels)
+    ? Math.min(POST_MAX_PIXELS, Math.max(64, Math.floor(maxPixels)))
+    : POST_MAX_PIXELS;
+  const origW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const origH = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
+  const fits = (cw: number, ch: number): boolean => (Math.ceil((cw * 4) / 256) * 64) * ch <= safeMax;
+  if (fits(origW, origH)) return [origW, origH];
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 32; i++) {
+    const mid = (lo + hi) * 0.5;
+    const cw = Math.max(1, Math.floor(origW * mid));
+    const ch = Math.max(1, Math.floor(origH * mid));
+    if (fits(cw, ch)) lo = mid;
+    else hi = mid;
+  }
+  return [Math.max(1, Math.floor(origW * lo)), Math.max(1, Math.floor(origH * lo))];
+}
 
 export interface PostFxParams {
   readonly outlineStrength?: number;

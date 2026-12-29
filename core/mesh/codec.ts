@@ -2,6 +2,8 @@
 // Pure TypeScript, zero external dependencies, strict 16-byte alignment & bounds validation.
 // Supports optional vertex sections: `tangents` (vec4<f32>), `joints` (u32 4x u8), `weights` (vec4<f32>).
 
+export { packRgba8Safe } from "./glb_container.ts";
+
 export interface MegaBufSection {
   readonly byteOffset: number;
   readonly byteLength: number;
@@ -266,6 +268,7 @@ export function buildMegaBuf(meshes: readonly MegaBufMeshInput[]): MegaBufBuildR
     for (let i = 0; i < vcount; i++) {
       const x = m.positions[i * 4] ?? 0, y = m.positions[i * 4 + 1] ?? 0, z = m.positions[i * 4 + 2] ?? 0;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error(`MegaBuf mesh "${m.name}" non-finite position`);
+      if (Number.isNaN(m.uvsColors[i * 4 + 2])) throw new Error(`MegaBuf mesh "${m.name}" vertex ${i} has NaN packed color in uvsColors.z (use packRgba8Safe)`);
       if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z;
       if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
       const r2 = x * x + y * y + z * z;

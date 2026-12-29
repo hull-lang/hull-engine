@@ -1,4 +1,4 @@
-// Pure @shared Cook-Torrance GGX PBR math + built-in Look Cartridges (pbr | toon | ps1 | pixel_25d).
+// Pure @shared First-Principles Cook-Torrance GGX PBR math & screen-space helpers.
 // Compiles identically into Wasm (deterministic CPU tests) and WGSL (GPU fragment shaders).
 
 @shared
@@ -170,7 +170,7 @@ fn pbr_bayer4x4(px: u32, py: u32) -> f32 {
   return (b0 + b1 + b2 + b3) * 0.0625
 }
 
-// Look Cartridge 0: Physically-Based Cook-Torrance GGX + Hemisphere IBL + Fresnel Rim.
+// Physically-Based Cook-Torrance GGX + Hemisphere IBL + Fresnel Rim.
 @shared
 fn shade_pbr(
   n_in: Vec3,
@@ -193,143 +193,4 @@ fn shade_pbr(
   let ndv = clamp(dot(n, v), 0.0, 1.0)
   let rim = sky_col * (pow(1.0 - ndv, 3.5) * max(rim_intensity, 0.0) * (1.0 - 0.5 * roughness))
   return direct + env + rim + emissive
-}
-
-// Look Cartridge 1: Stylized 3-band cel-shaded toon with crisp specular highlight & rim.
-@shared
-fn shade_toon(
-  n_in: Vec3,
-  v_in: Vec3,
-  l_in: Vec3,
-  key_rad: Vec3,
-  sky_col: Vec3,
-  ground_col: Vec3,
-  rim_intensity: f32,
-  albedo: Vec3,
-  roughness: f32,
-  metallic: f32,
-  ao: f32,
-  emissive: Vec3,
-) -> Vec3 {
-  let n = normalize(n_in)
-  let v = normalize(v_in)
-  let l = normalize(l_in)
-  let ndl = dot(n, l)
-  let band_mid = smoothstep(0.02, 0.06, ndl) * 0.45
-  let band_lit = smoothstep(0.42, 0.47, ndl) * 0.55
-  let cel = 0.16 + band_mid + band_lit
-
-  let h = normalize(v + l)
-  let ndh = max(dot(n, h), 0.0)
-  let spec_thresh = mix(0.86, 0.985, clamp(roughness, 0.04, 1.0))
-  let spec_mask = smoothstep(spec_thresh, min(spec_thresh + 0.02, 0.999), ndh)
-  let spec_col = mix(Vec3(1.0), albedo, clamp(metallic, 0.0, 1.0)) * key_rad * (spec_mask * 0.65)
-
-  let ndv = clamp(dot(n, v), 0.0, 1.0)
-  let rim_mask = smoothstep(0.58, 0.66, 1.0 - ndv) * max(rim_intensity, 0.15)
-  let shadow_tint = mix(ground_col, sky_col, 0.35) * 0.65
-  let diff = albedo * mix(shadow_tint, key_rad, cel) * clamp(ao, 0.0, 1.0)
-  let rim = mix(sky_col, albedo, 0.35) * rim_mask
-  return diff + spec_col + rim + emissive
-}
-
-// Look Cartridge 2: Retro PS1 shading with 4x4 ordered Bayer dithering and 5-bit RGB quantization.
-@shared
-fn shade_ps1(
-  n_in: Vec3,
-  v_in: Vec3,
-  l_in: Vec3,
-  key_rad: Vec3,
-  sky_col: Vec3,
-  ground_col: Vec3,
-  rim_intensity: f32,
-  albedo: Vec3,
-  roughness: f32,
-  metallic: f32,
-  ao: f32,
-  emissive: Vec3,
-  frag_xy: Vec2,
-) -> Vec3 {
-  let n = normalize(n_in)
-  let v = normalize(v_in)
-  let l = normalize(l_in)
-  let ndl = max(dot(n, l), 0.0)
-  let hemi = mix(ground_col, sky_col, clamp(n.y * 0.5 + 0.5, 0.0, 1.0))
-  let h = normalize(v + l)
-  let spec = pow(max(dot(n, h), 0.0), mix(24.0, 6.0, clamp(roughness, 0.04, 1.0))) * (0.20 + 0.35 * metallic)
-  let ndv = clamp(dot(n, v), 0.0, 1.0)
-  let rim = pow(1.0 - ndv, 3.0) * max(rim_intensity, 0.0) * 0.25
-  let raw = albedo * (hemi + key_rad * ndl) * clamp(ao, 0.0, 1.0) + key_rad * spec + sky_col * rim + emissive
-
-  // 4x4 Bayer ordered dither into 5-bit (0..31) RGB levels per channel
-  let px = u32(max(floor(frag_xy.x), 0.0))
-  let py = u32(max(floor(frag_xy.y), 0.0))
-  let dither = (pbr_bayer4x4(px, py) - 0.5) / 31.0
-  let dithered = clamp(raw + Vec3(dither), Vec3(0.0), Vec3(1.0))
-  return floor(dithered * 31.0 + Vec3(0.5)) / 31.0
-}
-
-// Look Cartridge 3: HD-2D / 2.5D pixel-art normal-lit ramp with cool-shadow / warm-highlight tinting.
-@shared
-fn shade_pixel_25d(
-  n_in: Vec3,
-  v_in: Vec3,
-  l_in: Vec3,
-  key_rad: Vec3,
-  sky_col: Vec3,
-  ground_col: Vec3,
-  rim_intensity: f32,
-  albedo: Vec3,
-  roughness: f32,
-  metallic: f32,
-  ao: f32,
-  emissive: Vec3,
-) -> Vec3 {
-  let n = normalize(n_in)
-  let v = normalize(v_in)
-  let l = normalize(l_in)
-  let ndl = max(dot(n, l), 0.0)
-  // 4-step crisp quantized lighting ramp
-  let q_ndl = floor(ndl * 4.0 + 0.35) * 0.25
-  let cool_shadow = mix(ground_col, Vec3(0.18, 0.24, 0.42), 0.45)
-  let warm_key = key_rad * Vec3(1.06, 1.01, 0.92)
-  let ramp_col = mix(cool_shadow, warm_key, clamp(q_ndl, 0.0, 1.0))
-
-  let h = normalize(v + l)
-  let ndh = max(dot(n, h), 0.0)
-  let spec_step = step(mix(0.84, 0.97, clamp(roughness, 0.04, 1.0)), ndh) * (0.35 + 0.5 * metallic)
-  let ndv = clamp(dot(n, v), 0.0, 1.0)
-  let rim = step(0.62, 1.0 - ndv) * max(rim_intensity, 0.12) * 0.55
-
-  return albedo * ramp_col * clamp(ao, 0.0, 1.0) + warm_key * spec_step + sky_col * rim + emissive
-}
-
-// Unified Look Cartridge dispatcher: 0=pbr, 1=toon, 2=ps1, 3=pixel_25d.
-@shared
-fn shade_look(
-  style_id: u32,
-  n: Vec3,
-  v: Vec3,
-  l: Vec3,
-  key_rad: Vec3,
-  sky_col: Vec3,
-  ground_col: Vec3,
-  rim_intensity: f32,
-  albedo: Vec3,
-  roughness: f32,
-  metallic: f32,
-  ao: f32,
-  emissive: Vec3,
-  frag_xy: Vec2,
-) -> Vec3 {
-  if style_id == u32(1) {
-    return shade_toon(n, v, l, key_rad, sky_col, ground_col, rim_intensity, albedo, roughness, metallic, ao, emissive)
-  }
-  if style_id == u32(2) {
-    return shade_ps1(n, v, l, key_rad, sky_col, ground_col, rim_intensity, albedo, roughness, metallic, ao, emissive, frag_xy)
-  }
-  if style_id == u32(3) {
-    return shade_pixel_25d(n, v, l, key_rad, sky_col, ground_col, rim_intensity, albedo, roughness, metallic, ao, emissive)
-  }
-  return shade_pbr(n, v, l, key_rad, sky_col, ground_col, rim_intensity, albedo, roughness, metallic, ao, emissive)
 }
