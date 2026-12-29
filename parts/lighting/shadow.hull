@@ -1,0 +1,176 @@
+// Single-pass directional shadow map caster (`vs_shadow`) + 3x3 PCF shadow sampling (`shadow_pcf_3x3`).
+// Pure `.hull` (zero hand-written `.wgsl`): renders depth into `depth32float` texture, copied GPU-to-GPU
+// into `ShadowDepthBuf` so downstream `.hull` PBR shaders evaluate PCF shadows with zero texture bindings.
+
+use "../../core/slab.hull"
+use "../pbr/mesh_pbr.hull"
+use "./lights.hull"
+
+uniform hull ShadowUniforms[1] {
+  // Column-major texel-snapped orthographic light view-projection matrix
+  light_vp: Mat4
+  // x: map_size, y: depth_bias, z: normal_bias, w: row_stride_floats (256B-aligned bytesPerRow / 4)
+  params0: Vec4
+}
+
+// Supports up to 2048x2048 depth32float shadow maps (4,194,304 f32s = 16 MiB).
+gpu hull ShadowDepthBuf[4194304] {
+  depth: [4194304]f32
+}
+
+@varying
+struct ShadowVsOut {
+  @builtin(position) clip_pos: Vec4
+}
+
+@vertex
+fn vs_shadow(
+  @builtin(vertex_index) vi: u32,
+  @builtin(instance_index) ii: u32,
+  su: ShadowUniforms,
+  t: Transforms,
+  mv: PbrMeshVerts,
+  mi: PbrMeshIndices,
+) -> ShadowVsOut {
+  let idx_slot = min(vi, u32(mi.cap) - u32(1))
+  let v_idx = min(mi.idx[idx_slot], u32(mv.cap) - u32(1))
+  let ti = min(ii, u32(t.cap) - u32(1))
+  let fl = t.flags[ti]
+  let sc = select(0.0, t.scale[ti], fl != u32(0))
+  let yaw = t.yaw[ti]
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+  let lp = mv.pos[v_idx].xyz * sc
+  let wx = t.pos_x[ti] + lp.x * cy + lp.z * sy
+  let wy = t.pos_y[ti] + lp.y
+  let wz = t.pos_z[ti] - lp.x * sy + lp.z * cy
+  let cp = su.light_vp * Vec4(wx, wy, wz, 1.0)
+  return ShadowVsOut(cp)
+}
+
+@gpu_fn
+fn shadow_sample_tap(
+  ix: i32,
+  iy: i32,
+  map_size: i32,
+  row_stride: u32,
+  ref_z: f32,
+  sbuf: ShadowDepthBuf,
+) -> f32 {
+  let cx = u32(clamp(ix, 0, map_size - 1))
+  let cy = u32(clamp(iy, 0, map_size - 1))
+  let idx = min(cy * row_stride + cx, u32(sbuf.cap) - u32(1))
+  let stored_z = sbuf.depth[idx]
+  return select(0.0, 1.0, ref_z <= stored_z)
+}
+
+// Evaluates 3x3 PCF shadow visibility in [0, 1] (1.0 = fully lit, 0.0 = fully shadowed).
+@gpu_fn
+fn shadow_pcf_3x3(
+  wp: Vec3,
+  n: Vec3,
+  su: ShadowUniforms,
+  sbuf: ShadowDepthBuf,
+) -> f32 {
+  let map_size = i32(max(su.params0.x, 1.0))
+  let row_stride = u32(max(su.params0.w, f32(map_size)))
+  let biased_wp = wp + normalize(n) * su.params0.z
+  let lp = su.light_vp * Vec4(biased_wp, 1.0)
+  let inv_w = 1.0 / select(lp.w, 1.0, abs(lp.w) < 0.00001)
+  let ndc = lp.xyz * inv_w
+  let u = ndc.x * 0.5 + 0.5
+  let v = 0.5 - ndc.y * 0.5
+  let ref_z = ndc.z - su.params0.y
+  if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0 or ref_z < 0.0 or ref_z > 1.0 {
+    return 1.0
+  }
+  let fx = i32(floor(u * f32(map_size)))
+  let fy = i32(floor(v * f32(map_size)))
+  let mut lit: f32 = 0.0
+  for dy in -1..2 {
+    for dx in -1..2 {
+      lit += shadow_sample_tap(fx + dx, fy + dy, map_size, row_stride, ref_z, sbuf)
+    }
+  }
+  return lit * 0.11111111
+}
+
+// Composed PBR fragment shader with 3x3 PCF directional shadows + up to 64 dynamic point/spot lights.
+// Uses PbrFrameOpts.draw0.x = light_count and PbrFrameOpts.draw0.y = shadow_strength (0..1).
+@fragment
+fn fs_pbr_lit(
+  fin: PbrVsOut,
+  @builtin(front_facing) front: bool,
+  u: SceneUniforms,
+  fo: PbrFrameOpts,
+  mats: PbrMaterials,
+  layers: PbrTexLayers,
+  texels: PbrTexels,
+  su: ShadowUniforms,
+  sbuf: ShadowDepthBuf,
+  lights: Lights,
+) -> Vec4 {
+  let dp1 = dpdx(fin.wp)
+  let dp2 = dpdy(fin.wp)
+  let raw_uv = fin.uv_mat.xy
+  let duv1 = dpdx(raw_uv)
+  let duv2 = dpdy(raw_uv)
+
+  let mat_id = min(u32(max(fin.uv_mat.z + 0.5, 0.0)), u32(mats.cap) - u32(1))
+  let flags = mats.mat_flags[mat_id]
+  if (flags & u32(32)) == u32(0) and not front {
+    discard
+  }
+  let uv = pbr_transform_uv(raw_uv, mats.emissive_uv[mat_id].w, mats.uv_xform[mat_id])
+  let albedo_a = pbr_eval_albedo_alpha(mat_id, uv, fin.vcolor, fin.uv_mat.w, mats, layers, texels)
+
+  if (flags & u32(16)) != u32(0) and albedo_a.a < mats.pbr_factors[mat_id].w {
+    discard
+  }
+
+  let orm = pbr_eval_orm(mat_id, uv, mats, layers, texels)
+  let map_n = pbr_eval_normal_ts(mat_id, uv, mats, layers, texels)
+  let emissive = pbr_eval_emissive(mat_id, uv, mats, layers, texels)
+
+  let flip_n = (flags & u32(32)) != u32(0) and not front
+  let geo_n = select(fin.normal, -fin.normal, flip_n)
+  let has_nrm = mats.normal_layer[mat_id] < u32(layers.cap) and ((flags & u32(2)) != u32(0) or (flags & u32(8)) != u32(0))
+  let n = select(normalize(geo_n), pbr_apply_normal_map(geo_n, dp1, dp2, duv1, duv2, map_n, orm.w), has_nrm)
+
+  let to_cam = u.cam_pos_time.xyz - fin.wp
+  let v = to_cam / max(length(to_cam), 0.0001)
+  let key_dir = normalize(u.key_dir_intensity.xyz)
+  let shadow_str = clamp(fo.draw0.y, 0.0, 1.0)
+  let shadow_vis = mix(1.0, shadow_pcf_3x3(fin.wp, geo_n, su, sbuf), shadow_str)
+  let key_rad = u.key_color_exposure.xyz * (u.key_dir_intensity.w * shadow_vis)
+  let style_id = u32(max(fo.flags0.z + 0.5, 0.0))
+
+  let base_lit = shade_look(
+    style_id,
+    n,
+    v,
+    key_dir,
+    key_rad,
+    u.ambient_sky_fog_start.xyz,
+    u.ambient_ground_fog_end.xyz,
+    u.wind_rim_intensity.w,
+    albedo_a.rgb,
+    orm.y,
+    orm.z,
+    orm.x,
+    emissive,
+    fin.clip_pos.xy,
+  )
+  let light_count = u32(max(fo.draw0.x + 0.5, 0.0))
+  let dyn_lit = pbr_eval_lights(fin.wp, n, v, albedo_a.rgb, orm.y, orm.z, light_count, lights)
+  let lit = base_lit + dyn_lit
+
+  let dist = distance(u.cam_pos_time.xyz, fin.wp)
+  let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)
+  let fogged = mix(lit, u.fog_color_density.xyz, fog_t)
+
+  let mapped = pbr_aces_tonemap(fogged, u.key_color_exposure.w)
+  let srgb = pbr_linear_to_srgb(mapped)
+  let out_rgb = mix(mapped, srgb, step(0.5, fo.flags0.x))
+  return Vec4(out_rgb, albedo_a.a)
+}

@@ -46,6 +46,7 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 ├── slab.hull         Canonical SoA tables: Clock, Input, Camera, Transforms, Colliders, Contacts, events
 ├── surface.hull      Domain-neutral physics + PBR surface material LUT (`SurfaceMaterials[256]`, open `flags` bitmask)
 ├── physics.hull      3D OBB raycasts, sphere overlaps, 3D solid collisions, clearance, opt-in circle bounds
+├── spatial.hull      Rollback-safe O(1) deterministic SoA 2D/3D uniform spatial hash grid (`SpatialBuckets`, `SpatialHits`)
 ├── fact_graph.hull   Deterministic zero-forgetting SoA CSR fact-graph (`O(1)` tombstones, exact lookup, IDF-weighted PPR)
 ├── render/           5-mode CameraRig, 3-pass GPU frustum culler, MSAA targets, debug lines, pass timer, projection
 ├── mesh/             glTF 2.0 scene parser (`parseGlbScene`, quantization, Packed ORM/PNG), MegaBuf, `@gpu_fn` skinning
@@ -56,6 +57,12 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
 ├── pbr/              First-Principles Cook-Torrance GGX PBR, Look Cartridges (pbr|toon|ps1|pixel_25d), material bank, `hull-ntc` f16 compute decoder
+├── lighting/         Dynamic `Lights[64]` point/spot lights + single-pass texel-snapped directional shadow map (PCF 3x3) + composed `createLitPbrMeshPass`
+├── sprites/          GPU-instanced 2D & 2.5D sprites (`Sprites[4096]`), LDtk tilemap helper, animation stepper, normal-map relighting
+├── character/        Deterministic 3D/2.5D/2D kinematic character controller (`CharState`/`CharParams`, move-and-slide, coyote, jump buffer, step-up)
+├── audio/            Zero-dep spatial WebAudio SFX bank draining `SoundEvents[64]` with 7 built-in synth presets & polyphony cap
+├── ui/               Single-draw instanced SDF 2D HUD (`HudQuads[2048]`) + built-in 8x8 bitmap font (browser & Dawn VQA)
+├── post/             Depth-aware post-process pass (Sobel depth/luma outlines, bloom, pixel-grid, vignette, `Camera.shake` / hit-flash)
 ├── atmosphere/       Procedural sky pass (clear_day | overcast | storm | night | space) + @shared fog/tonemap
 ├── water/            4-wave @shared surface, 4-point buoyancy, drop-in ocean pass (calm | swell | storm)
 ├── particles/        GPU compute particle pool (`createGpuParticlePool`, `@tune` `createTunedGpuParticlePool`, configurable killY) + default renderer

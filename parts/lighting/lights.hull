@@ -1,0 +1,89 @@
+// Dynamic SoA point & spot light table (`gpu hull Lights[64]`) integrated with `parts/pbr/brdf.hull`.
+// Override capacity via `.config.hull` `capacities { Lights: N }`.
+
+use "../pbr/brdf.hull"
+
+gpu hull Lights[64] {
+  // rgb: linear color, w: intensity
+  color_intensity: [64]Vec4
+  // xyz: unit direction (light -> scene), w: cos(outer_cone)
+  dir_cone: [64]Vec4
+  // xyz: world position, w: radius (> 0)
+  pos_radius: [64]Vec4
+  // x: cos(inner_cone), y: kind (0=point, 1=spot), z: enabled (0/1), w: falloff_exp
+  spot_flags: [64]Vec4
+}
+
+// Smooth windowed inverse-square attenuation (Karis/Lagarde) with optional spot cone.
+@shared
+fn pbr_light_attenuation(
+  wp: Vec3,
+  pos_radius: Vec4,
+  dir_cone: Vec4,
+  spot_flags: Vec4,
+) -> f32 {
+  if spot_flags.z < 0.5 or pos_radius.w <= 0.0001 {
+    return 0.0
+  }
+  let to_light = pos_radius.xyz - wp
+  let d2 = dot(to_light, to_light)
+  let r = pos_radius.w
+  let r2 = r * r
+  if d2 >= r2 {
+    return 0.0
+  }
+  let ratio2 = d2 / r2
+  let win = max(1.0 - ratio2 * ratio2, 0.0)
+  let falloff = (win * win) / (d2 + 1.0)
+
+  if spot_flags.y < 0.5 {
+    return falloff
+  }
+  let d = sqrt(max(d2, 0.000001))
+  let light_to_frag = (wp - pos_radius.xyz) / d
+  let spot_dir = normalize(dir_cone.xyz)
+  let cos_ang = dot(light_to_frag, spot_dir)
+  let cos_outer = dir_cone.w
+  let cos_inner = max(spot_flags.x, cos_outer + 0.001)
+  let cone = smoothstep(cos_outer, cos_inner, cos_ang)
+  return falloff * cone
+}
+
+// Evaluates all enabled point & spot lights in `Lights[64]` using Cook-Torrance GGX BRDF.
+@gpu_fn
+fn pbr_eval_lights(
+  wp: Vec3,
+  n: Vec3,
+  v: Vec3,
+  albedo: Vec3,
+  roughness: f32,
+  metallic: f32,
+  light_count: u32,
+  lights: Lights,
+) -> Vec3 {
+  let n_lights = i32(min(light_count, u32(lights.cap)))
+  let mut acc = Vec3(0.0)
+  for i in 0..n_lights {
+    let ui = min(u32(i), u32(lights.cap) - u32(1))
+    let sf = lights.spot_flags[ui]
+    if sf.z < 0.5 {
+      continue
+    }
+    let pr = lights.pos_radius[ui]
+    let dc = lights.dir_cone[ui]
+    let atten = pbr_light_attenuation(wp, pr, dc, sf)
+    if atten <= 0.00001 {
+      continue
+    }
+    let to_l = pr.xyz - wp
+    let l_len = length(to_l)
+    if l_len <= 0.0001 {
+      continue
+    }
+    let l_dir = to_l / l_len
+    let ci = lights.color_intensity[ui]
+    let rad = ci.rgb * (ci.w * atten)
+    acc = acc + pbr_direct_ggx(n, v, l_dir, rad, albedo, roughness, metallic)
+  }
+  return acc
+}

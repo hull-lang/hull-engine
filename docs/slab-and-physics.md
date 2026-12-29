@@ -41,6 +41,13 @@ Opt-in domain-neutral surface material lookup table (`SurfaceMaterials[256]` by 
 - **Flags:** bit `0` (`u32(1)`) = `SOLID` (`@shared fn surface_is_solid(flags: u32) -> bool`); bits `1..31` are game-defined. Keep genre-specific material columns in game or `parts/` sidecar tables indexed by the same material ID.
 - **Helpers:** `core_init_surface_materials()` initializes neutral defaults (slot `0` = open medium/air, slot `1` = default solid when `SurfaceMaterials.cap > 1`); `core_set_surface_material(...) -> bool` bounds-checks `id < SurfaceMaterials.cap` and returns `false` on out-of-range IDs without wrapping.
 
+## `core/spatial.hull` Uniform Spatial Hash Grid
+
+Rollback-safe $O(1)$ deterministic SoA 2D/3D uniform spatial hash grid backed by fixed linear Wasm memory (zero allocations, zero stale bytes after reset):
+
+- **Tables:** `SpatialGridCfg[1]` (`cell_size`, `inv_cell_size`, `is_3d`, `entry_count`, `max_radius`), `SpatialBuckets[1024]` (`head`), `SpatialEntries[2048]` (`entity_id`, `px`, `py`, `pz`, `radius`, `next`), and `@ephemeral SpatialHits[256, ring]` (`entity_id`, `dist_sq`). All table capacities are overridable via `.config.hull` `capacities`.
+- **Functions:** `spatial_init(cell_size, is_3d)` (`is_3d = 0` hashes XZ; `is_3d = 1` hashes XYZ), `spatial_clear()`, `spatial_insert(entity_id, x, y, z, radius) -> bool`, `spatial_query_radius(qx, qy, qz, radius) -> i32` (deduplicates hash-colliding cells and writes exact distance-checked hits into `SpatialHits`).
+
 ## `core/physics.hull` Primitives
 
 ### Layer & Flag Conventions

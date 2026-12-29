@@ -13,7 +13,7 @@
     "typecheck": "hull-vite types --check && tsc --noEmit"
   },
   "dependencies": {
-    "@hull-lang/engine": "^0.6.0",
+    "@hull-lang/engine": "^0.7.0",
     "@hull-lang/sdk": "^0.14.1"
   },
   "devDependencies": {

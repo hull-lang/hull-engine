@@ -1,0 +1,162 @@
+// Pure `.hull` full-screen post-process shader (zero hand-written `.wgsl`).
+// Supports toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization,
+// vignette, and hit-flash / shake chromatic impulse driven by `Camera.shake`.
+
+uniform hull PostUniforms[1] {
+  // x: outline_strength, y: outline_depth_thresh, z: outline_luma_thresh, w: bloom_strength
+  fx0: Vec4
+  // x: bloom_threshold, y: pixel_size (<=1 off), z: vignette_strength, w: hit_flash
+  fx1: Vec4
+  // x: shake_amount, y: time_sec, z: is_bgra (0=rgba, 1=bgra), w: has_depth (0/1)
+  fx2: Vec4
+  // x: width, y: height, z: color_row_u32, w: depth_row_f32
+  size0: Vec4
+}
+
+// Up to 1024x1024 offscreen buffers by default; override via `.config.hull` `capacities`.
+gpu hull PostColorBuf[1048576] {
+  rgba: [1048576]u32
+}
+
+gpu hull PostDepthBuf[1048576] {
+  depth: [1048576]f32
+}
+
+@varying
+struct PostVsOut {
+  @builtin(position) clip_pos: Vec4
+  @location(0) uv: Vec2
+}
+
+@shared
+fn post_luma(rgb: Vec3) -> f32 {
+  return dot(rgb, Vec3(0.2126, 0.7152, 0.0722))
+}
+
+@gpu_fn
+fn post_fetch_color(ix: i32, iy: i32, w: i32, h: i32, row_u32: u32, is_bgra: f32, buf: PostColorBuf) -> Vec3 {
+  let cx = u32(clamp(ix, 0, w - 1))
+  let cy = u32(clamp(iy, 0, h - 1))
+  let idx = min(cy * row_u32 + cx, u32(buf.cap) - u32(1))
+  let c = unpack4x8unorm(buf.rgba[idx])
+  return select(c.rgb, Vec3(c.z, c.y, c.x), is_bgra > 0.5)
+}
+
+@gpu_fn
+fn post_fetch_depth(ix: i32, iy: i32, w: i32, h: i32, row_f32: u32, buf: PostDepthBuf) -> f32 {
+  let cx = u32(clamp(ix, 0, w - 1))
+  let cy = u32(clamp(iy, 0, h - 1))
+  let idx = min(cy * row_f32 + cx, u32(buf.cap) - u32(1))
+  return buf.depth[idx]
+}
+
+@vertex
+fn vs_post(@builtin(vertex_index) vi: u32) -> PostVsOut {
+  let x = f32(i32(vi & u32(1)) * 4 - 1)
+  let y = f32(i32(vi >> u32(1)) * 4 - 1)
+  let u = x * 0.5 + 0.5
+  let v = 0.5 - y * 0.5
+  return PostVsOut(Vec4(x, y, 0.0, 1.0), Vec2(u, v))
+}
+
+@fragment
+fn fs_post(
+  fin: PostVsOut,
+  u: PostUniforms,
+  cbuf: PostColorBuf,
+  dbuf: PostDepthBuf,
+) -> Vec4 {
+  let w = i32(max(u.size0.x, 1.0))
+  let h = i32(max(u.size0.y, 1.0))
+  let row_c = u32(max(u.size0.z, f32(w)))
+  let row_d = u32(max(u.size0.w, f32(w)))
+
+  // Optional pixel-grid quantization
+  let pix_sz = u.fx1.y
+  let mut sx = fin.uv.x * f32(w)
+  let mut sy = fin.uv.y * f32(h)
+  if pix_sz > 1.01 {
+    sx = (floor(sx / pix_sz) + 0.5) * pix_sz
+    sy = (floor(sy / pix_sz) + 0.5) * pix_sz
+  }
+
+  // Camera.shake screen jitter + subtle chromatic split
+  let shake = max(u.fx2.x, 0.0)
+  let t = u.fx2.y
+  let jx = sin(t * 47.0) * shake * 4.0
+  let jy = cos(t * 53.0) * shake * 4.0
+  let ix = i32(floor(sx + jx))
+  let iy = i32(floor(sy + jy))
+
+  let is_bgra = u.fx2.z
+  let mut col = post_fetch_color(ix, iy, w, h, row_c, is_bgra, cbuf)
+  if shake > 0.02 {
+    let split = i32(max(floor(shake * 3.0), 1.0))
+    let r_ch = post_fetch_color(ix + split, iy, w, h, row_c, is_bgra, cbuf).x
+    let b_ch = post_fetch_color(ix - split, iy, w, h, row_c, is_bgra, cbuf).z
+    col = Vec3(r_ch, col.y, b_ch)
+  }
+
+  // Threshold bloom (5-tap cross + 4-tap diagonal)
+  let bloom_str = max(u.fx0.w, 0.0)
+  if bloom_str > 0.001 {
+    let thresh = max(u.fx1.x, 0.0)
+    let mut b_acc = Vec3(0.0)
+    for dy in -1..2 {
+      for dx in -1..2 {
+        let s = post_fetch_color(ix + dx * 2, iy + dy * 2, w, h, row_c, is_bgra, cbuf)
+        let l = post_luma(s)
+        let excess = max(l - thresh, 0.0) / max(l, 0.001)
+        b_acc = b_acc + s * excess
+      }
+    }
+    col = col + b_acc * (bloom_str * 0.11111111)
+  }
+
+  // Sobel depth + luma ink outlines
+  let out_str = clamp(u.fx0.x, 0.0, 1.0)
+  if out_str > 0.001 {
+    let l00 = post_luma(post_fetch_color(ix - 1, iy - 1, w, h, row_c, is_bgra, cbuf))
+    let l10 = post_luma(post_fetch_color(ix, iy - 1, w, h, row_c, is_bgra, cbuf))
+    let l20 = post_luma(post_fetch_color(ix + 1, iy - 1, w, h, row_c, is_bgra, cbuf))
+    let l01 = post_luma(post_fetch_color(ix - 1, iy, w, h, row_c, is_bgra, cbuf))
+    let l21 = post_luma(post_fetch_color(ix + 1, iy, w, h, row_c, is_bgra, cbuf))
+    let l02 = post_luma(post_fetch_color(ix - 1, iy + 1, w, h, row_c, is_bgra, cbuf))
+    let l12 = post_luma(post_fetch_color(ix, iy + 1, w, h, row_c, is_bgra, cbuf))
+    let l22 = post_luma(post_fetch_color(ix + 1, iy + 1, w, h, row_c, is_bgra, cbuf))
+    let gx_l = (l20 + 2.0 * l21 + l22) - (l00 + 2.0 * l01 + l02)
+    let gy_l = (l02 + 2.0 * l12 + l22) - (l00 + 2.0 * l10 + l20)
+    let l_edge = smoothstep(u.fx0.z, u.fx0.z + 0.15, sqrt(gx_l * gx_l + gy_l * gy_l))
+
+    let mut d_edge: f32 = 0.0
+    if u.fx2.w > 0.5 {
+      let d00 = post_fetch_depth(ix - 1, iy - 1, w, h, row_d, dbuf)
+      let d10 = post_fetch_depth(ix, iy - 1, w, h, row_d, dbuf)
+      let d20 = post_fetch_depth(ix + 1, iy - 1, w, h, row_d, dbuf)
+      let d01 = post_fetch_depth(ix - 1, iy, w, h, row_d, dbuf)
+      let d21 = post_fetch_depth(ix + 1, iy, w, h, row_d, dbuf)
+      let d02 = post_fetch_depth(ix - 1, iy + 1, w, h, row_d, dbuf)
+      let d12 = post_fetch_depth(ix, iy + 1, w, h, row_d, dbuf)
+      let d22 = post_fetch_depth(ix + 1, iy + 1, w, h, row_d, dbuf)
+      let gx_d = (d20 + 2.0 * d21 + d22) - (d00 + 2.0 * d01 + d02)
+      let gy_d = (d02 + 2.0 * d12 + d22) - (d00 + 2.0 * d10 + d20)
+      d_edge = smoothstep(u.fx0.y, u.fx0.y + 0.02, sqrt(gx_d * gx_d + gy_d * gy_d))
+    }
+    let edge = max(l_edge, d_edge) * out_str
+    col = mix(col, Vec3(0.03, 0.03, 0.05), edge)
+  }
+
+  // Vignette (amplified slightly by Camera.shake)
+  let vig_str = clamp(u.fx1.z + shake * 0.25, 0.0, 1.0)
+  if vig_str > 0.001 {
+    let centered = fin.uv * 2.0 - Vec2(1.0)
+    let r2 = dot(centered, centered)
+    let vig = 1.0 - smoothstep(0.35, 1.45, r2) * vig_str
+    col = col * vig
+  }
+
+  // Hit-flash pulse
+  let flash = clamp(u.fx1.w, 0.0, 1.0)
+  col = mix(col, Vec3(1.0, 0.22, 0.16), flash * 0.65)
+  return Vec4(clamp(col, Vec3(0.0), Vec3(1.0)), 1.0)
+}

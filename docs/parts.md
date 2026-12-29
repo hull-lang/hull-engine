@@ -25,6 +25,38 @@ pbrPass.update(sceneEnv);
 pbrPass.draw(renderPass, "hero_mesh", instanceCount);
 ```
 
+## Dynamic Lighting & Directional Shadows (`parts/lighting/`)
+
+`parts/lighting/` extends `parts/pbr/` with dynamic local lights and a single-pass texel-snapped directional shadow map (zero `.wgsl`, `0/0/0` GPU leaks):
+
+- **`parts/lighting/lights.{hull,ts}` (`createLightBank`)**: `gpu hull Lights[64]` SoA table supporting point and spot lights (`pbr_light_attenuation`, `pbr_eval_lights`) evaluated with `parts/pbr/brdf.hull` Cook-Torrance GGX.
+- **`parts/lighting/shadow.{hull,ts}` (`createShadowPass`, `computeTexelSnappedLightViewProj`)**: Single-pass `depth32float` directional shadow map (up to `2048×2048`) with texel-snapped orthographic frustum, GPU-to-GPU copy into `ShadowDepthBuf`, and `@gpu_fn shadow_pcf_3x3`.
+- **`parts/lighting/lit_pbr.ts` (`createLitPbrMeshPass`)**: Drop-in PBR mesh pass (`vs_pbr_mesh*` + `fs_pbr_lit`) composing `PbrMaterialBank` + `ShadowPass` + `LightBank` across all 4 Look Cartridges (`pbr | toon | ps1 | pixel_25d`).
+
+## GPU-Instanced 2D/2.5D Sprites & LDtk Tilemaps (`parts/sprites/`)
+
+- **`parts/sprites/sprites.{hull,ts}` (`createSpritePass`)**: Single-draw instanced `gpu hull Sprites[4096]` supporting `"2d"` (ortho2d), `"billboard"`, and `"upright"` (2.5D Y-aligned) modes, packed atlas layers (`addAtlasLayer`), and optional normal-map relighting sharing `SceneUniforms` + `Lights[64]`.
+- **`parts/sprites/anim.ts`**: Zero-dep sprite-sheet animation stepper (`createSpriteAnimState`, `stepSpriteAnim`, `getSpriteUvRect`), Y/Z painter's sort (`sortSpritesByDepth`), and direct LDtk tilemap chunk builder (`buildTilemapSprites` consuming `ParsedLevel` from `core/level/ldtk.ts`).
+
+## Kinematic Character Controller (`parts/character/controller.hull`)
+
+Deterministic, rollback-safe 3D/2.5D/2D kinematic character controller (`CharParams[1]`, `CharState[32]`, `@ephemeral CharPushOut[1]`) built directly over `core/slab.hull` and `core/physics.hull`:
+
+- `init_char_params_defaults()`, `reset_char_states()`, `init_char_state(idx, x, y, z) -> bool`, and `step_character_controller(idx, move_x_in, move_z_in, jump_pressed, dt_in)`.
+- Implements iterative move-and-slide against static SOLID `Colliders`, grounded detection, coyote time, jump buffering, gravity/terminal velocity, slope-limit enforcement, automatic step-up onto curbs, and optional 2D Z-lock.
+
+## Spatial WebAudio SFX Bank (`parts/audio/bank.ts`)
+
+`createSpatialAudioBank` drains `core/slab.hull` `SoundEvents[64]` each tick with zero external deps:
+
+- Loaded `AudioBuffer` registration (`registerBuffer`, `decodeAndRegister`) plus 7 built-in procedural synth presets (`impact`, `footstep`, `pickup`, `ui_click`, `explosion`, `laser`, `whoosh`).
+- Polyphony cap with oldest-voice stealing, 3D inverse-distance rolloff, stereo panning, deterministic pitch jitter, and injectable `AudioContextLike` for headless tests.
+
+## SDF 2D HUD & Depth-Aware Post-Processing (`parts/ui/`, `parts/post/`)
+
+- **`parts/ui/hud.{hull,ts}` & `font.ts` (`createHudPass`)**: Single-draw instanced SDF 2D HUD (`gpu hull HudQuads[2048]`) supporting rounded rects, borders, progress bars, circles/reticles, and a built-in 8×8 ASCII bitmap font (`HudFontGlyphs`) that renders identically in browsers and headless Dawn VQA (`0/0/0` leaks).
+- **`parts/post/post.{hull,ts}` (`createPostPass`)**: Full-screen post-process pass consuming offscreen color (`rgba8unorm`/`bgra8unorm`, `COPY_SRC`) + optional `depth32float` depth with toggleable Sobel depth/luma ink outlines, threshold bloom, pixel-grid quantization, vignette, and hit-flash / chromatic shake driven by `Camera.shake`.
+
 ## Atmosphere (`parts/atmosphere/`)
 
 `createSkyPass` compiles `parts/atmosphere/sky.hull?render` into a full-screen sky triangle pass with 5 typed presets and per-frame overrides.

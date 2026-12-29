@@ -15,8 +15,11 @@ export interface CoreRenderTargets {
 
 export interface CoreRenderTargetOptions {
   readonly sampleableDepth?: boolean;
+  readonly depthFormat?: "depth24plus" | "depth32float";
+  readonly copyableDepth?: boolean;
 }
 
+const TEX_COPY_SRC = 0x01;
 const TEX_TEXTURE_BINDING = 0x04;
 const TEX_RENDER_ATTACHMENT = 0x10;
 
@@ -42,16 +45,26 @@ export function createCoreRenderTargets(
     typeof sampleableDepthOrOpts === "boolean"
       ? sampleableDepthOrOpts
       : sampleableDepthOrOpts.sampleableDepth === true;
-  const depthUsage = sampleableDepth
-    ? TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
-    : TEX_RENDER_ATTACHMENT;
+  const depthFormat: GPUTextureFormat =
+    typeof sampleableDepthOrOpts === "boolean"
+      ? "depth24plus"
+      : (sampleableDepthOrOpts.depthFormat ?? "depth24plus");
+  const copyableDepth =
+    typeof sampleableDepthOrOpts !== "boolean" && sampleableDepthOrOpts.copyableDepth === true;
+  if (copyableDepth && depthFormat !== "depth32float") {
+    throw new RangeError('createCoreRenderTargets: copyableDepth requires depthFormat="depth32float"');
+  }
+  const depthUsage =
+    TEX_RENDER_ATTACHMENT |
+    (sampleableDepth ? TEX_TEXTURE_BINDING : 0) |
+    (copyableDepth ? TEX_COPY_SRC : 0);
 
   const owned: GPUTexture[] = [];
   try {
     const depthTexture = device.createTexture({
       label: "core-depth",
       size: [safeW, safeH, 1],
-      format: "depth24plus",
+      format: depthFormat,
       sampleCount: msaaCount,
       usage: depthUsage,
     });

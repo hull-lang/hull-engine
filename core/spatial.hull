@@ -1,0 +1,163 @@
+// Rollback-safe deterministic O(1) SoA uniform 2D/3D spatial hash grid in linear Wasm memory.
+// Zero dynamic allocations; full-capacity deterministic clear for 0-byte rollback/reset-leak proofs.
+
+hull SpatialGridCfg[1] {
+  cell_size: f32
+  inv_cell_size: f32
+  is_3d: u32
+  entry_count: u32
+  max_radius: f32
+}
+
+hull SpatialBuckets[1024] {
+  head: [1024]i32
+}
+
+hull SpatialEntries[2048] {
+  entity_id: [2048]i32
+  px: [2048]f32
+  py: [2048]f32
+  pz: [2048]f32
+  radius: [2048]f32
+  next: [2048]i32
+}
+
+@ephemeral hull SpatialHits[256, ring] {
+  entity_id: [256]i32
+  dist_sq: [256]f32
+}
+
+fn spatial_hash_cell(cx: i32, cy: i32, cz: i32) -> u32 {
+  let hx = wrapping_mul(u32(cx), u32(73856093))
+  let hy = wrapping_mul(u32(cy), u32(19349663))
+  let hz = wrapping_mul(u32(cz), u32(83492791))
+  let mixed = hash_u32(hx ^ hy ^ hz)
+  return mixed % SpatialBuckets.cap
+}
+
+fn spatial_clear() {
+  let bcap = i32(SpatialBuckets.cap)
+  SpatialBuckets.len = SpatialBuckets.cap
+  for i in 0..bcap {
+    SpatialBuckets.head[i] = -1
+  }
+  let ecap = i32(SpatialEntries.cap)
+  for i in 0..ecap {
+    SpatialEntries.entity_id[i] = -1
+    SpatialEntries.px[i] = 0.0
+    SpatialEntries.py[i] = 0.0
+    SpatialEntries.pz[i] = 0.0
+    SpatialEntries.radius[i] = 0.0
+    SpatialEntries.next[i] = -1
+  }
+  SpatialEntries.len = u32(0)
+  SpatialGridCfg.entry_count[0] = u32(0)
+  SpatialGridCfg.max_radius[0] = 0.0
+  let hcap = i32(SpatialHits.cap)
+  for i in 0..hcap {
+    SpatialHits.entity_id[i] = -1
+    SpatialHits.dist_sq[i] = 0.0
+  }
+  SpatialHits.len = u32(0)
+}
+
+fn spatial_init(cell_size: f32, is_3d: u32) {
+  let cs = max(cell_size, 0.01)
+  SpatialGridCfg.len = u32(1)
+  SpatialGridCfg.cell_size[0] = cs
+  SpatialGridCfg.inv_cell_size[0] = 1.0 / cs
+  SpatialGridCfg.is_3d[0] = select(u32(0), u32(1), is_3d != u32(0))
+  SpatialGridCfg.entry_count[0] = u32(0)
+  SpatialGridCfg.max_radius[0] = 0.0
+  spatial_clear()
+}
+
+fn spatial_insert(entity_id: i32, x: f32, y: f32, z: f32, radius: f32) -> bool {
+  let idx = i32(SpatialGridCfg.entry_count[0])
+  let ecap = i32(SpatialEntries.cap)
+  if idx < 0 or idx >= ecap {
+    return false
+  }
+  let inv = SpatialGridCfg.inv_cell_size[0]
+  let cx = i32(floor(x * inv))
+  let cy = select(0, i32(floor(y * inv)), SpatialGridCfg.is_3d[0] != u32(0))
+  let cz = i32(floor(z * inv))
+  let b = min(spatial_hash_cell(cx, cy, cz), SpatialBuckets.cap - u32(1))
+  let prev = SpatialBuckets.head[b]
+  SpatialEntries.entity_id[idx] = entity_id
+  SpatialEntries.px[idx] = x
+  SpatialEntries.py[idx] = y
+  SpatialEntries.pz[idx] = z
+  let r = max(radius, 0.0)
+  SpatialEntries.radius[idx] = r
+  SpatialEntries.next[idx] = prev
+  SpatialBuckets.head[b] = idx
+  SpatialGridCfg.entry_count[0] = u32(idx + 1)
+  SpatialEntries.len = u32(idx + 1)
+  if r > SpatialGridCfg.max_radius[0] {
+    SpatialGridCfg.max_radius[0] = r
+  }
+  return true
+}
+
+// Queries all entries whose sphere overlaps (qx, qy, qz, radius).
+// Writes deterministic results into `@ephemeral SpatialHits` and returns hit count.
+fn spatial_query_radius(qx: f32, qy: f32, qz: f32, radius: f32) -> i32 {
+  SpatialHits.len = u32(0)
+  let r = max(radius, 0.0)
+  let inv = SpatialGridCfg.inv_cell_size[0]
+  let search_r = r + SpatialGridCfg.max_radius[0]
+  let min_cx = i32(floor((qx - search_r) * inv))
+  let max_cx = i32(floor((qx + search_r) * inv))
+  let min_cz = i32(floor((qz - search_r) * inv))
+  let max_cz = i32(floor((qz + search_r) * inv))
+  let is3d = SpatialGridCfg.is_3d[0] != u32(0)
+  let min_cy = select(0, i32(floor((qy - search_r) * inv)), is3d)
+  let max_cy = select(0, i32(floor((qy + search_r) * inv)), is3d)
+
+  let ecap = i32(SpatialEntries.cap)
+  let hcap = i32(SpatialHits.cap)
+  let mut hits: i32 = 0
+  let span_x = clamp(max_cx - min_cx + 1, 1, 64)
+  let span_y = clamp(max_cy - min_cy + 1, 1, 64)
+  let span_z = clamp(max_cz - min_cz + 1, 1, 64)
+
+  for oy in 0..span_y {
+    let cy = min_cy + oy
+    for oz in 0..span_z {
+      let cz = min_cz + oz
+      for ox in 0..span_x {
+        let cx = min_cx + ox
+        let b = min(spatial_hash_cell(cx, cy, cz), SpatialBuckets.cap - u32(1))
+        let mut cur = SpatialBuckets.head[b]
+        let mut guard: i32 = 0
+        while cur >= 0 and cur < ecap and guard < ecap {
+          let ex = SpatialEntries.px[cur]
+          let ey = SpatialEntries.py[cur]
+          let ez = SpatialEntries.pz[cur]
+          let er = SpatialEntries.radius[cur]
+          let ecx = i32(floor(ex * inv))
+          let ecy = select(0, i32(floor(ey * inv)), is3d)
+          let ecz = i32(floor(ez * inv))
+          // Verify exact cell match so hash collisions never produce duplicate hits across cells
+          if ecx == cx and ecy == cy and ecz == cz {
+            let dx = ex - qx
+            let dy = select(0.0, ey - qy, is3d)
+            let dz = ez - qz
+            let d2 = dx * dx + dy * dy + dz * dz
+            let sum_r = r + er
+            if d2 <= sum_r * sum_r and hits < hcap {
+              SpatialHits.entity_id[hits] = SpatialEntries.entity_id[cur]
+              SpatialHits.dist_sq[hits] = d2
+              hits += 1
+            }
+          }
+          cur = SpatialEntries.next[cur]
+          guard += 1
+        }
+      }
+    }
+  }
+  SpatialHits.len = u32(clamp(hits, 0, hcap))
+  return clamp(hits, 0, hcap)
+}
