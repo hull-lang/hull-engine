@@ -13,11 +13,11 @@
     "typecheck": "hull-vite types --check && tsc --noEmit"
   },
   "dependencies": {
-    "@hull-lang/engine": "^0.7.0",
-    "@hull-lang/sdk": "^0.14.1"
+    "@hull-lang/engine": "^0.8.0",
+    "@hull-lang/sdk": "^0.15.0"
   },
   "devDependencies": {
-    "@hull-lang/vite": "^0.14.1",
+    "@hull-lang/vite": "^0.15.0",
     "@webgpu/types": "^0.1.60",
     "typescript": "^5.8.0",
     "vite": "^8.4.4"
