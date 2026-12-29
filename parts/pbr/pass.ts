@@ -1,6 +1,6 @@
 // Drop-in First-Principles PBR Mesh Render Pass compiled from `parts/pbr/mesh_pbr.hull?render`.
 // Vertex-pulling MegaBuf + Transforms (+ optional CullVisible & BoneMats skinning),
-// runtime Look Cartridge switching (pbr | toon | ps1 | pixel_25d), transactional init, 0/0/0 leaks.
+// pluggable user-space `.hull?render` shader hook, transactional init, 0/0/0 leaks.
 
 import { createRenderBindGroup, type ShaderBindingMap } from "@hull-lang/sdk";
 import { findMeshDescriptor, type MegaBufBuildResult, type MegaBufMeshDesc } from "../../core/mesh/codec.ts";
@@ -36,21 +36,29 @@ export const PBR_ENTRY_BINDINGS: {
   readonly fs_pbr_mesh: ShaderBindingMap;
 } = RAW_PBR_ENTRY_BINDINGS;
 
-export type PbrLookStyle = "pbr" | "toon" | "ps1" | "pixel_25d";
-
-export const PBR_STYLE_IDS: Readonly<Record<PbrLookStyle, number>> = {
-  pbr: 0,
-  toon: 1,
-  ps1: 2,
-  pixel_25d: 3,
-};
+/** Optional user-space compiled Hull render shader hook overriding fragment (and optionally vertex) shading. */
+export interface CustomPbrShaderHook {
+  /** Compiled WGSL output from a user Hull render shader importing `parts/pbr/mesh_pbr.hull` or `parts/lighting/shadow.hull`. */
+  readonly code: string;
+  /** Reflected `ENTRY_BINDINGS` map from that compiled Hull render shader. */
+  readonly entryBindings: Readonly<Record<string, ShaderBindingMap>>;
+  /** Fragment entry point name in `code` (e.g. `"fs_custom_toon"`). */
+  readonly fragmentEntry: string;
+  /** Optional custom vertex entry point in `code` (defaults to engine `vs_pbr_mesh*`). */
+  readonly vertexEntry?: string;
+  /** Optional extra GPU binding resources referenced by the custom shader (e.g. `_tbl_MyStyleUniforms`). */
+  readonly extraResources?: Readonly<Record<string, GPUBindingResource>>;
+}
 
 export interface PbrMeshPassOptions {
   readonly device: GPUDevice;
   readonly format: GPUTextureFormat;
   readonly megaBuf: MegaBufBuildResult;
   readonly materialBank: PbrMaterialBank;
-  readonly style?: PbrLookStyle;
+  /** Optional user-space compiled Hull render shader hook (replaces default `fs_pbr_mesh` while reusing engine vertex-pulling & material bindings). */
+  readonly shader?: CustomPbrShaderHook;
+  /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
+  readonly userParam?: number;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
   readonly boneMatsBuffer?: GPUBuffer;
@@ -67,6 +75,8 @@ export interface PbrMeshUpdateOptions {
   readonly alpha?: number;
   readonly defaultMaterialId?: number;
   readonly materialOverride?: number;
+  /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
+  readonly userParam?: number;
 }
 
 export interface PbrDrawOptions {
@@ -74,9 +84,7 @@ export interface PbrDrawOptions {
 }
 
 export interface PbrMeshPass {
-  readonly style: PbrLookStyle;
   readonly disposed: boolean;
-  setStyle(style: PbrLookStyle): void;
   update(env: SceneEnvironment, opts?: PbrMeshUpdateOptions): void;
   draw(pass: GPURenderPassEncoder, mesh: MegaBufMeshDesc | string, instanceCount?: number, firstInstance?: number, opts?: PbrDrawOptions): void;
   drawIndirect(pass: GPURenderPassEncoder, indirectBuffer: GPUBuffer, indirectOffset: number, opts?: PbrDrawOptions): void;
@@ -97,7 +105,7 @@ function writeDefaultSingleTransform(device: GPUDevice, buf: GPUBuffer): void {
   device.queue.writeBuffer(buf, flagsOff, new Uint32Array([0xffffffff]));
 }
 
-/** Creates a transactional First-Principles PBR mesh render pass with runtime Look Cartridge switching. */
+/** Creates a transactional First-Principles PBR mesh render pass with optional user-space shader hook. */
 export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   const { device, megaBuf, materialBank } = opts;
   const tag = opts.label ?? "parts-pbr-mesh";
@@ -127,6 +135,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   let transformsBuf: GPUBuffer;
   let pipeline: GPURenderPipeline;
   let vsBindings: ShaderBindingMap;
+  let fsBindings: ShaderBindingMap;
   const baseResources: Record<string, GPUBindingResource> = {};
   const frameOptBufs: GPUBuffer[] = [];
   const slotBindGroups: GPUBindGroup[] = [];
@@ -142,7 +151,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     });
     owned.push(buf);
     const bg = createRenderBindGroup(
-      device, pipeline, vsBindings, PBR_ENTRY_BINDINGS.fs_pbr_mesh, 0,
+      device, pipeline, vsBindings, fsBindings, 0,
       { ...baseResources, _tbl_PbrFrameOpts: buf },
       { label: `${tag}-bg-${slotIdx}` },
     );
@@ -196,20 +205,37 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       writeDefaultSingleTransform(device, transformsBuf);
     }
 
-    const vsEntry = skinned
+    const defaultVsEntry = skinned
       ? (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
       : (culled ? PBR_ENTRY_POINTS.vs_pbr_mesh_culled : PBR_ENTRY_POINTS.vs_pbr_mesh);
-    vsBindings = skinned
-      ? (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
-      : (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh);
+    const customShader = opts.shader;
+    const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
+    const fsEntry = customShader?.fragmentEntry ?? PBR_ENTRY_POINTS.fs_pbr_mesh;
+    if (customShader) {
+      const customVs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, vsEntry)
+        ? customShader.entryBindings[vsEntry]
+        : undefined;
+      const customFs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, fsEntry)
+        ? customShader.entryBindings[fsEntry]
+        : undefined;
+      if (!customVs) throw new Error(`createPbrMeshPass: custom shader entryBindings missing vertex entry "${vsEntry}"`);
+      if (!customFs) throw new Error(`createPbrMeshPass: custom shader entryBindings missing fragment entry "${fsEntry}"`);
+      vsBindings = customVs;
+      fsBindings = customFs;
+    } else {
+      vsBindings = skinned
+        ? (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
+        : (culled ? PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : PBR_ENTRY_BINDINGS.vs_pbr_mesh);
+      fsBindings = PBR_ENTRY_BINDINGS.fs_pbr_mesh;
+    }
 
-    const module = device.createShaderModule({ label: `${tag}-shader`, code: pbrMeshShader });
+    const module = device.createShaderModule({ label: `${tag}-shader`, code: customShader?.code ?? pbrMeshShader });
     pipeline = device.createRenderPipeline({
       label: `${tag}-pipeline`,
       layout: "auto",
       vertex: { module, entryPoint: vsEntry },
-      fragment: { module, entryPoint: PBR_ENTRY_POINTS.fs_pbr_mesh, targets: [{ format: opts.format }] },
-      // Default cullMode "none" lets fs_pbr_mesh enforce per-material PBR_MAT_FLAG.DOUBLE_SIDED.
+      fragment: { module, entryPoint: fsEntry, targets: [{ format: opts.format }] },
+      // Default cullMode "none" lets fragment shaders enforce per-material PBR_MAT_FLAG.DOUBLE_SIDED.
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: opts.cullMode ?? "none" },
       depthStencil: { format: opts.depthFormat ?? "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
       multisample: { count: opts.msaaCount ?? 4 },
@@ -227,6 +253,11 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       baseResources["_tbl_PbrSkinVerts"] = skinBuf;
       baseResources["_tbl_BoneMats"] = opts.boneMatsBuffer;
     }
+    if (customShader?.extraResources) {
+      for (const [k, v] of Object.entries(customShader.extraResources)) {
+        baseResources[k] = v;
+      }
+    }
     allocSlot(0);
   } catch (err) {
     for (let i = owned.length - 1; i >= 0; i--) { try { owned[i]?.destroy(); } catch { /* rollback */ } }
@@ -235,7 +266,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
 
   const sceneScratch = new Float32Array(SCENE_UNIFORMS_FLOATS);
   const optsScratch = new Float32Array(8);
-  let currentStyle: PbrLookStyle = opts.style ?? "pbr";
+  let userParam = opts.userParam ?? 0.0;
   let lastAlpha = 1.0;
   let lastDefaultMat = 0;
   let lastMatOverride = -1;
@@ -251,7 +282,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     optsScratch[3] = 0;
     optsScratch[4] = encodeSrgb ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
-    optsScratch[6] = PBR_STYLE_IDS[currentStyle];
+    optsScratch[6] = userParam;
     optsScratch[7] = lastDefaultMat;
     device.queue.writeBuffer(slot.buf, 0, optsScratch.buffer, optsScratch.byteOffset, optsScratch.byteLength);
     return slot.bg;
@@ -265,11 +296,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   };
 
   return {
-    get style() { return currentStyle; },
     get disposed() { return disposed; },
-    setStyle(next) {
-      currentStyle = next;
-    },
     update(env, updateOpts) {
       if (disposed) return;
       slotCursor = 0;
@@ -278,6 +305,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       if (updateOpts?.alpha !== undefined) lastAlpha = Math.max(0, Math.min(1, updateOpts.alpha));
       if (updateOpts?.defaultMaterialId !== undefined) lastDefaultMat = updateOpts.defaultMaterialId;
       if (updateOpts?.materialOverride !== undefined) lastMatOverride = updateOpts.materialOverride;
+      if (updateOpts?.userParam !== undefined) userParam = updateOpts.userParam;
     },
     draw(pass, mesh, instanceCount = 1, firstInstance = 0, drawOpts) {
       if (disposed || instanceCount <= 0) return;

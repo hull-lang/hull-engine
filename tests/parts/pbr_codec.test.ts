@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compileHullFile, resolveHullBin } from "@hull-lang/vite";
+import { buildMegaBuf, packRgba8Safe } from "../../core/mesh/codec.ts";
+import { createAssetCatalog } from "../../core/assets/catalog.ts";
+import { CookBudgetError, cookAssets } from "../../core/assets/cook.ts";
 import {
   createConstantNtcMaterial,
   decodeNtcMaterial,
@@ -172,5 +175,31 @@ describe("parts/pbr pure math, binary16, NTC codec, and offline WGSL checks", ()
         }
       }
     }
+  });
+
+  test("buildMegaBuf and cookAssets fail closed on IEEE-754 NaN packed vertex colors while accepting packRgba8Safe", () => {
+    const uvcBad = new Float32Array(12);
+    const uvcBadU32 = new Uint32Array(uvcBad.buffer);
+    // alpha=255 + blue=200 => 0xffc84020 (IEEE-754 NaN float32 bit pattern!)
+    uvcBadU32[2] = (255 << 24) | (200 << 16) | (64 << 8) | 32;
+    const badMesh = {
+      name: "nan_tri",
+      positions: new Float32Array([0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      uvsColors: uvcBad,
+      indices: new Uint32Array([0, 1, 2]),
+    };
+    expect(() => buildMegaBuf([badMesh])).toThrow(/packRgba8Safe/);
+    const cat = createAssetCatalog([{ id: "nan_tri", source: { kind: "procedural", mesh: badMesh } }]);
+    expect(() => cookAssets(cat)).toThrow(CookBudgetError);
+
+    const uvcSafe = new Float32Array(12);
+    const uvcSafeU32 = new Uint32Array(uvcSafe.buffer);
+    const safePacked = packRgba8Safe(32, 64, 200, 255);
+    uvcSafeU32[2] = safePacked;
+    uvcSafeU32[6] = safePacked;
+    uvcSafeU32[10] = safePacked;
+    const goodMb = buildMegaBuf([{ ...badMesh, uvsColors: uvcSafe }]);
+    expect(goodMb.manifest.totalVertices).toBe(3);
   });
 });

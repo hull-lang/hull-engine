@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early beta — very unstable.** `@hull-lang/engine` is under active development. Slab layouts, presets, and TypeScript APIs may change without notice.
 
-**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.14.1`, `@hull-lang/sdk@^0.14.1`, `@hull-lang/vite@^0.14.1`). It gives humans and coding agents a shared simulation slab, 3D physics, a deterministic CSR fact-graph, a 5-mode camera, GPU frustum culling, First-Principles PBR + `hull-ntc` neural materials + Look Cartridges, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, headless kernel micro-bench/parity tooling, and deterministic neural primitives—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
+**`@hull-lang/engine`** is an opt-in, deterministic Struct-of-Arrays (SoA) game engine layer built on top of **[Hull](https://hull-lang.org)** (`hull 0.14.1`, `@hull-lang/sdk@^0.14.1`, `@hull-lang/vite@^0.14.1`). It gives humans and coding agents a shared simulation slab, 3D physics, a deterministic CSR fact-graph, a 5-mode camera, GPU frustum culling, First-Principles PBR + `hull-ntc` neural materials + pluggable shader hooks, drop-in sky/water/particle systems, rollback netcode, CPU/GPU `@tune` autotuning, headless kernel micro-bench/parity tooling, and deterministic neural primitives—with **zero hand-written `.wgsl` files** and **zero UI framework dependencies**.
 
 Use Hull directly when you are building standalone shaders, simulations, CAD tools, or charts. Add `@hull-lang/engine` when you want reusable game infrastructure with strict architectural boundaries.
 
@@ -56,7 +56,7 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 └── host/             SlabRuntime, `fact_graph.ts`, `bench.ts` (parity + interleaved A/B + WGSL cost parser), fixed-step, input, audio, capture, inspect CLI
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
-├── pbr/              First-Principles Cook-Torrance GGX PBR, Look Cartridges (pbr|toon|ps1|pixel_25d), material bank, `hull-ntc` f16 compute decoder
+├── pbr/              First-Principles Cook-Torrance GGX PBR, pluggable `.hull?render` shader hooks, material bank, `hull-ntc` f16 compute decoder
 ├── lighting/         Dynamic `Lights[64]` point/spot lights + single-pass texel-snapped directional shadow map (PCF 3x3) + composed `createLitPbrMeshPass`
 ├── sprites/          GPU-instanced 2D & 2.5D sprites (`Sprites[4096]`), LDtk tilemap helper, animation stepper, normal-map relighting
 ├── character/        Deterministic 3D/2.5D/2D kinematic character controller (`CharState`/`CharParams`, move-and-slide, coyote, jump buffer, step-up)

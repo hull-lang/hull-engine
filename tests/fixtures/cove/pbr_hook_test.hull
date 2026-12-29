@@ -1,0 +1,9 @@
+// Minimal user-space custom fragment shader fixture for testing CustomPbrShaderHook.
+
+use "../../../parts/pbr/mesh_pbr.hull"
+
+@fragment
+fn fs_custom_hook(fin: PbrVsOut, fo: PbrFrameOpts) -> Vec4 {
+  let tint = select(Vec3(0.15, 0.85, 0.25), Vec3(0.15, 0.25, 0.95), fo.flags0.z > 0.5)
+  return Vec4(tint + fin.wp * 0.0, 1.0)
+}

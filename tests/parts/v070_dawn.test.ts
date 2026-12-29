@@ -186,11 +186,6 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       const centerPoint = samplePx(pointLitImg, w, 32, 32);
       expect(centerPoint[0]).toBeGreaterThan(centerShadow[0] + 40);
       expect(centerPoint[0]).toBeGreaterThan(centerPoint[2] + 30);
-
-      // Pass 3: PS1 look cartridge switches cleanly with shadows + dynamic lights
-      litPass.setStyle("ps1");
-      const ps1Img = await renderFrame();
-      expect(samplePx(ps1Img, w, 32, 32)[0]).toBeGreaterThan(20);
     } finally {
       destroyCoreRenderTargets(targets);
       colorTex.destroy();
@@ -252,7 +247,10 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("v0.7.0 D
       })).toThrow(/depth32float/);
       encBad.finish();
 
-      // 2. PostPass: depth Sobel outline + bloom + pixelSize + hitFlash + shake (and single-flight guard)
+      // 2. PostPass: clampPostResolution Retina safety + depth Sobel outline + bloom + pixelSize + hitFlash + shake
+      const [cw, ch] = postMod.clampPostResolution(3456, 2234);
+      expect(Math.ceil((cw * 4) / 256) * 64 * ch).toBeLessThanOrEqual(postMod.POST_MAX_PIXELS);
+      expect(cw).toBeGreaterThan(1000);
       const enc2 = dev.createCommandEncoder();
       post.encode(enc2, {
         colorTexture: offscreen,

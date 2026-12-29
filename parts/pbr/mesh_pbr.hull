@@ -1,6 +1,6 @@
 // Pure `.hull` vertex-pulling PBR mesh render shader (zero hand-written `.wgsl`).
 // Supports direct & frustum-culled instancing, optional GPU vertex skinning (`BoneMats`),
-// screen-space cotangent normal mapping, and runtime Look Cartridge switching (pbr|toon|ps1|pixel_25d).
+// screen-space cotangent normal mapping, and user-space custom fragment shader hooks.
 
 use "../../core/slab.hull"
 use "../../core/scene/uniforms.hull"
@@ -10,9 +10,9 @@ use "./surface.hull"
 use "./brdf.hull"
 
 uniform hull PbrFrameOpts[1] {
-  // x: reserved, y: reserved, z: material_override (<0 uses Transforms.flags / default_mat_id), w: reserved
+  // x: reserved/light_count, y: reserved/shadow_strength, z: material_override (<0 uses Transforms.flags / default_mat_id), w: reserved
   draw0: Vec4
-  // x: encode_srgb (0/1), y: render_alpha (0..1), z: style_id (0=pbr,1=toon,2=ps1,3=pixel_25d), w: default_mat_id
+  // x: encode_srgb (0/1), y: render_alpha (0..1), z: user_param (free float for custom user-space shaders), w: default_mat_id
   flags0: Vec4
 }
 
@@ -222,10 +222,8 @@ fn fs_pbr_mesh(
   let v = to_cam / max(length(to_cam), 0.0001)
   let key_dir = normalize(u.key_dir_intensity.xyz)
   let key_rad = u.key_color_exposure.xyz * u.key_dir_intensity.w
-  let style_id = u32(max(fo.flags0.z + 0.5, 0.0))
 
-  let lit = shade_look(
-    style_id,
+  let lit = shade_pbr(
     n,
     v,
     key_dir,
@@ -238,7 +236,6 @@ fn fs_pbr_mesh(
     orm.z,
     orm.x,
     emissive,
-    fin.clip_pos.xy,
   )
 
   let dist = distance(u.cam_pos_time.xyz, fin.wp)

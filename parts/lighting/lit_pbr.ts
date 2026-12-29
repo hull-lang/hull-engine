@@ -6,7 +6,7 @@ import { findMeshDescriptor, type MegaBufBuildResult, type MegaBufMeshDesc } fro
 import { SCENE_UNIFORMS_FLOATS, writeSceneUniforms, type SceneEnvironment } from "../../core/scene/environment.ts";
 import { HULL_LAYOUT as SLAB_LAYOUT } from "../../core/slab.hull?wasm";
 import type { PbrMaterialBank } from "../pbr/material_bank.ts";
-import { PBR_STYLE_IDS, type PbrDrawOptions, type PbrLookStyle, type PbrMeshUpdateOptions } from "../pbr/pass.ts";
+import type { CustomPbrShaderHook, PbrDrawOptions, PbrMeshUpdateOptions } from "../pbr/pass.ts";
 import { bakeMegaBufGlobalIndices } from "../pbr/tex_pack.ts";
 import { createLightBank, type LightBank } from "./lights.ts";
 import type { ShadowPass } from "./shadow.ts";
@@ -53,7 +53,10 @@ export interface LitPbrMeshPassOptions {
   readonly shadowPass: ShadowPass;
   readonly lightBank?: LightBank;
   readonly shadowStrength?: number;
-  readonly style?: PbrLookStyle;
+  /** Optional user-space compiled Hull render shader hook (replaces default `fs_pbr_lit` while reusing shadow/light/material bindings). */
+  readonly shader?: CustomPbrShaderHook;
+  /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
+  readonly userParam?: number;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
   readonly boneMatsBuffer?: GPUBuffer;
@@ -67,9 +70,7 @@ export interface LitPbrMeshPassOptions {
 }
 
 export interface LitPbrMeshPass {
-  readonly style: PbrLookStyle;
   readonly disposed: boolean;
-  setStyle(style: PbrLookStyle): void;
   update(env: SceneEnvironment, opts?: PbrMeshUpdateOptions & { readonly shadowStrength?: number }): void;
   draw(pass: GPURenderPassEncoder, mesh: MegaBufMeshDesc | string, instanceCount?: number, firstInstance?: number, opts?: PbrDrawOptions): void;
   drawIndirect(pass: GPURenderPassEncoder, indirectBuffer: GPUBuffer, indirectOffset: number, opts?: PbrDrawOptions): void;
@@ -116,6 +117,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
   let lightBank: LightBank;
   let pipeline: GPURenderPipeline;
   let vsBindings: ShaderBindingMap;
+  let fsBindings: ShaderBindingMap;
   const baseRes: Record<string, GPUBindingResource> = {};
   const slotBufs: GPUBuffer[] = [];
   const slotBgs: GPUBindGroup[] = [];
@@ -125,7 +127,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     if (eb && eg) return { buf: eb, bg: eg };
     const buf = device.createBuffer({ label: `${tag}-fo-${i}`, size: RAW_LIT_SIZES.PbrFrameOptsUniform, usage: BUF_UNIFORM | BUF_COPY_DST });
     owned.push(buf);
-    const bg = createRenderBindGroup(device, pipeline, vsBindings, LIT_PBR_ENTRY_BINDINGS.fs_pbr_lit, 0, {
+    const bg = createRenderBindGroup(device, pipeline, vsBindings, fsBindings, 0, {
       ...baseRes,
       _tbl_PbrFrameOpts: buf,
     }, { label: `${tag}-bg-${i}` });
@@ -176,19 +178,36 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
       lightBank = ownedLights;
     }
 
-    const vsEntry = skinned
+    const defaultVsEntry = skinned
       ? (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_skinned)
       : (culled ? LIT_PBR_ENTRY_POINTS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_POINTS.vs_pbr_mesh);
-    vsBindings = skinned
-      ? (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
-      : (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh);
+    const customShader = opts.shader;
+    const vsEntry = customShader?.vertexEntry ?? defaultVsEntry;
+    const fsEntry = customShader?.fragmentEntry ?? LIT_PBR_ENTRY_POINTS.fs_pbr_lit;
+    if (customShader) {
+      const customVs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, vsEntry)
+        ? customShader.entryBindings[vsEntry]
+        : undefined;
+      const customFs = Object.prototype.hasOwnProperty.call(customShader.entryBindings, fsEntry)
+        ? customShader.entryBindings[fsEntry]
+        : undefined;
+      if (!customVs) throw new Error(`createLitPbrMeshPass: custom shader entryBindings missing vertex entry "${vsEntry}"`);
+      if (!customFs) throw new Error(`createLitPbrMeshPass: custom shader entryBindings missing fragment entry "${fsEntry}"`);
+      vsBindings = customVs;
+      fsBindings = customFs;
+    } else {
+      vsBindings = skinned
+        ? (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_skinned)
+        : (culled ? LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh_culled : LIT_PBR_ENTRY_BINDINGS.vs_pbr_mesh);
+      fsBindings = LIT_PBR_ENTRY_BINDINGS.fs_pbr_lit;
+    }
 
-    const module = device.createShaderModule({ label: `${tag}-shader`, code: litPbrShader });
+    const module = device.createShaderModule({ label: `${tag}-shader`, code: customShader?.code ?? litPbrShader });
     pipeline = device.createRenderPipeline({
       label: `${tag}-pipeline`,
       layout: "auto",
       vertex: { module, entryPoint: vsEntry },
-      fragment: { module, entryPoint: LIT_PBR_ENTRY_POINTS.fs_pbr_lit, targets: [{ format: opts.format }] },
+      fragment: { module, entryPoint: fsEntry, targets: [{ format: opts.format }] },
       primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: opts.cullMode ?? "none" },
       depthStencil: { format: opts.depthFormat ?? "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
       multisample: { count: opts.msaaCount ?? 4 },
@@ -209,6 +228,11 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
       baseRes["_tbl_PbrSkinVerts"] = skinBuf;
       baseRes["_tbl_BoneMats"] = opts.boneMatsBuffer;
     }
+    if (customShader?.extraResources) {
+      for (const [k, v] of Object.entries(customShader.extraResources)) {
+        baseRes[k] = v;
+      }
+    }
     allocSlot(0);
   } catch (err) {
     ownedLights?.dispose();
@@ -218,7 +242,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
 
   const sceneScratch = new Float32Array(SCENE_UNIFORMS_FLOATS);
   const optsScratch = new Float32Array(8);
-  let style: PbrLookStyle = opts.style ?? "pbr";
+  let userParam = opts.userParam ?? 0.0;
   let shadowStrength = opts.shadowStrength ?? 1.0;
   let lastAlpha = 1.0, lastDefaultMat = 0, lastMatOverride = -1, slotCursor = 0;
   let disposed = false;
@@ -231,7 +255,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     optsScratch[3] = 0;
     optsScratch[4] = encodeSrgb ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
-    optsScratch[6] = PBR_STYLE_IDS[style];
+    optsScratch[6] = userParam;
     optsScratch[7] = lastDefaultMat;
     device.queue.writeBuffer(slot.buf, 0, optsScratch.buffer, optsScratch.byteOffset, optsScratch.byteLength);
     return slot.bg;
@@ -245,9 +269,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
   };
 
   return {
-    get style() { return style; },
     get disposed() { return disposed; },
-    setStyle(next) { style = next; },
     update(env, uOpts) {
       if (disposed) return;
       slotCursor = 0;
@@ -257,6 +279,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
       if (uOpts?.defaultMaterialId !== undefined) lastDefaultMat = uOpts.defaultMaterialId;
       if (uOpts?.materialOverride !== undefined) lastMatOverride = uOpts.materialOverride;
       if (uOpts?.shadowStrength !== undefined) shadowStrength = Math.max(0, Math.min(1, uOpts.shadowStrength));
+      if (uOpts?.userParam !== undefined) userParam = uOpts.userParam;
     },
     draw(pass, mesh, instanceCount = 1, firstInstance = 0, drawOpts) {
       if (disposed || instanceCount <= 0) return;

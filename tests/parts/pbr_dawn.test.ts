@@ -1,6 +1,6 @@
 // Headless Dawn/Metal WebGPU tests for `parts/pbr/`: GLB material ingestion, NTC GPU f16 decode,
 // atomic capacity preflight, single-flight guards, multi-draw material isolation, double-sided,
-// defaultMaterialId, Look Cartridges (pbr | toon | ps1 | pixel_25d), and 0/0/0 GPU leaks.
+// defaultMaterialId, pluggable user-space shader hooks + userParam, and 0/0/0 GPU leaks.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -130,7 +130,7 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
     expect({ label, ...guard?.getStats() }).toMatchObject({ label, liveBuffers: 0, liveTextures: 0, msaaStoreViolations: 0 });
   };
 
-  test("GLB ingestion, alpha-mask without double-multiply, double-sided, defaultMaterialId, multi-draw isolation, NTC f16 & 4 Look Cartridges (0/0/0 leaks)", async () => {
+  test("GLB ingestion, alpha-mask without double-multiply, double-sided, defaultMaterialId, multi-draw isolation, NTC f16 & custom shader hook (0/0/0 leaks)", async () => {
     if (!device || !vite) throw new Error("Fixture unavailable");
     const dev = device;
     gpuErrors = [];
@@ -144,7 +144,7 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
     const W = 64, H = 64, bpr = alignBytesPerRow(W * 4);
     const rt = createCoreRenderTargets(dev, W, H, format, 1);
     const colorTex = dev.createTexture({ label: "pbr-out", size: [W, H, 1], format, usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC });
-    const pbrPass = passMod["createPbrMeshPass"]({ device: dev, format, megaBuf, materialBank: bank, style: "pbr", msaaCount: 1 });
+    const pbrPass = passMod["createPbrMeshPass"]({ device: dev, format, megaBuf, materialBank: bank, msaaCount: 1 });
     try {
       // Atomic preflight: oversized NTC import must fail without consuming layerCount/texelCursor
       const bigNtc = ntcMod["createConstantNtcMaterial"]({ albedo: [0.5, 0.5, 0.5] }, "int4");
@@ -213,7 +213,6 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
       };
 
       // 1. defaultMaterialId selects greenMatId on default transform without materialOverride
-      pbrPass.setStyle("pbr");
       pbrPass.update(env, { defaultMaterialId: greenMatId, materialOverride: -1 });
       const defGreen = await readPx((p) => pbrPass.draw(p, "quad_front"));
       expect(defGreen[1]).toBeGreaterThan(defGreen[0] + 40);
@@ -226,19 +225,36 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
       const backCulled = await readPx((p) => pbrPass.draw(p, "quad_back", 1, 0, { materialId: greenMatId }));
       expect(backCulled).toEqual([0, 0, 0]);
 
-      // 4. All 4 Look Cartridges + NTC material render visibly and distinct
-      const styles = ["pbr", "toon", "ps1", "pixel_25d"] as const;
-      const results: Array<readonly [number, number, number]> = [];
-      for (const st of styles) {
-        pbrPass.setStyle(st);
-        const rgb = await readPx((p) => pbrPass.draw(p, "quad_front", 1, 0, { materialId: glbMatId }));
-        expect(rgb[0]).toBeGreaterThan(rgb[2] + 30);
-        results.push(rgb);
-      }
-      expect(results[0]).not.toEqual(results[1]);
-      pbrPass.setStyle("pbr");
+      // 4. Default PBR & NTC materials render accurately, and pluggable user-space `.hull?render` shader hook receives userParam
+      const pbrRed = await readPx((p) => pbrPass.draw(p, "quad_front", 1, 0, { materialId: glbMatId }));
+      expect(pbrRed[0]).toBeGreaterThan(pbrRed[2] + 30);
       const ntcRgb = await readPx((p) => pbrPass.draw(p, "quad_front", 1, 0, { materialId: ntcMatId }));
       expect(ntcRgb[2]).toBeGreaterThan(ntcRgb[0] + 20);
+
+      const customMod = await vite.ssrLoadModule("/tests/fixtures/cove/pbr_hook_test.hull?render");
+      const hookPass = passMod["createPbrMeshPass"]({
+        device: dev,
+        format,
+        megaBuf,
+        materialBank: bank,
+        msaaCount: 1,
+        userParam: 1.0,
+        shader: {
+          code: customMod["default"],
+          entryBindings: customMod["ENTRY_BINDINGS"],
+          fragmentEntry: "fs_custom_hook",
+        },
+      });
+      try {
+        hookPass.update(env, { userParam: 1.0 });
+        const hookBlue = await readPx((p) => hookPass.draw(p, "quad_front"));
+        expect(hookBlue[2]).toBeGreaterThan(hookBlue[0] + 100);
+        hookPass.update(env, { userParam: 0.0 });
+        const hookGreen = await readPx((p) => hookPass.draw(p, "quad_front"));
+        expect(hookGreen[1]).toBeGreaterThan(hookGreen[2] + 80);
+      } finally {
+        hookPass.dispose();
+      }
 
       // 5. Real parsed GLB mesh with alpha=0.6 & cutoff=0.5 does NOT double-multiply alpha to 0.36
       const glbSub = glbScene.submeshes[0];
