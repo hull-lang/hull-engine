@@ -1,0 +1,31 @@
+// Pure @shared deterministic BeatGrid & sample/frame clock math for synchronized simulation, camera, and audio.
+
+@shared
+fn beat_to_sec(beat: f32, bpm: f32) -> f32 {
+  let safe_bpm = max(bpm, 0.001)
+  return beat * (60.0 / safe_bpm)
+}
+
+@shared
+fn sec_to_beat(sec: f32, bpm: f32) -> f32 {
+  let safe_bpm = max(bpm, 0.001)
+  return sec * (safe_bpm / 60.0)
+}
+
+@shared
+fn beat_phase(sec: f32, bpm: f32) -> f32 {
+  let b = sec_to_beat(sec, bpm)
+  let p = b - floor(b)
+  return select(p, 0.0, p >= 1.0)
+}
+
+@shared
+fn frame_to_sec(frame: u32, fps: f32) -> f32 {
+  let safe_fps = max(fps, 0.001)
+  return f32(frame) / safe_fps
+}
+
+@shared
+fn sec_to_sample(sec: f32, sample_rate: f32) -> f32 {
+  return sec * max(sample_rate, 1.0)
+}

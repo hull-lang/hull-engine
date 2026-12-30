@@ -151,6 +151,63 @@ fn pbr_aces_tonemap(x: Vec3, exposure: f32) -> Vec3 {
 }
 
 @shared
+fn pbr_agx_sigmoid(x: Vec3) -> Vec3 {
+  let x2 = x * x
+  let x4 = x2 * x2
+  return x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868 + x2 * 0.4298 + x * 0.1191 - Vec3(0.00232)
+}
+
+// AgX filmic display transform (inset/outset matrices + 6th-order sigmoid).
+// Maps non-negative scene-linear RGB to display-linear RGB in [0, 1] with natural highlight desaturation.
+@shared
+fn pbr_agx_tonemap(x: Vec3, exposure: f32) -> Vec3 {
+  let v = max(x, Vec3(0.0)) * max(exposure, 0.0001)
+  let ir = 0.84247906 * v.x + 0.07843360 * v.y + 0.07922375 * v.z
+  let ig = 0.04232824 * v.x + 0.87846864 * v.y + 0.07916613 * v.z
+  let ib = 0.04237565 * v.x + 0.07843360 * v.y + 0.87914297 * v.z
+  let inv_span: f32 = 0.06060606
+  let min_ev: f32 = -12.47393
+  let lr = clamp((log2(max(ir, 0.0000000001)) - min_ev) * inv_span, 0.0, 1.0)
+  let lg = clamp((log2(max(ig, 0.0000000001)) - min_ev) * inv_span, 0.0, 1.0)
+  let lb = clamp((log2(max(ib, 0.0000000001)) - min_ev) * inv_span, 0.0, 1.0)
+  let s = pbr_agx_sigmoid(Vec3(lr, lg, lb))
+  let out_r = clamp(1.19687901 * s.x - 0.09802088 * s.y - 0.09902974 * s.z, 0.0, 1.0)
+  let out_g = clamp(-0.05289685 * s.x + 1.15190313 * s.y - 0.09896118 * s.z, 0.0, 1.0)
+  let out_b = clamp(-0.05297164 * s.x - 0.09804345 * s.y + 1.15107367 * s.z, 0.0, 1.0)
+  return Vec3(pow(out_r, 2.2), pow(out_g, 2.2), pow(out_b, 2.2))
+}
+
+@shared
+fn pbr_wrap_angle_lerp(prev_a: f32, curr_a: f32, alpha: f32) -> f32 {
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let raw = curr_a - prev_a
+  let wrapped = raw - floor((raw + pi) / tau) * tau
+  return prev_a + wrapped * clamp(alpha, 0.0, 1.0)
+}
+
+// Orthonormal intrinsic Y-up Euler rotation Ry(yaw) * Rx(pitch) * Rz(roll).
+// Reduces identically to yaw-only rotation when pitch == 0 and roll == 0.
+@shared
+fn pbr_rotate_euler(v: Vec3, yaw: f32, pitch: f32, roll: f32) -> Vec3 {
+  let cr = cos(roll)
+  let sr = sin(roll)
+  let x1 = v.x * cr - v.y * sr
+  let y1 = v.x * sr + v.y * cr
+  let z1 = v.z
+
+  let cp = cos(pitch)
+  let sp = sin(pitch)
+  let x2 = x1
+  let y2 = y1 * cp - z1 * sp
+  let z2 = y1 * sp + z1 * cp
+
+  let cy = cos(yaw)
+  let sy = sin(yaw)
+  return Vec3(x2 * cy + z2 * sy, y2, -x2 * sy + z2 * cy)
+}
+
+@shared
 fn pbr_linear_to_srgb(c: Vec3) -> Vec3 {
   let cl = clamp(c, Vec3(0.0), Vec3(1.0))
   let inv_gamma: f32 = 0.45454545

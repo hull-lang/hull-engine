@@ -5,10 +5,10 @@
     "": {
       "name": "@hull-lang/engine",
       "dependencies": {
-        "@hull-lang/sdk": "^0.15.0",
+        "@hull-lang/sdk": "^0.16.0",
       },
       "devDependencies": {
-        "@hull-lang/vite": "^0.15.0",
+        "@hull-lang/vite": "^0.16.0",
         "@types/bun": "^1.5.0",
         "@types/node": "^22.0.0",
         "@webgpu/types": "^0.1.60",
@@ -16,7 +16,7 @@
         "vite": "^8.4.4",
       },
       "peerDependencies": {
-        "@hull-lang/vite": "^0.15.0",
+        "@hull-lang/vite": "^0.16.0",
       },
       "optionalPeers": [
         "@hull-lang/vite",
@@ -24,9 +24,9 @@
     },
   },
   "packages": {
-    "@hull-lang/sdk": ["@hull-lang/sdk@0.15.0", "", { "peerDependencies": { "react": ">=18.0.0", "solid-js": ">=2.0.0" }, "optionalPeers": ["react", "solid-js"] }, "sha512-GCSKm/FYDxnhkfnKi4S5cktDymdbAgXKPUQ2zUV3tuQELeY0hLpazRiRBTr9ggX9Hp+G8FuSq1KyVQfo3zZN3w=="],
+    "@hull-lang/sdk": ["@hull-lang/sdk@0.16.0", "", { "peerDependencies": { "react": ">=18.0.0", "solid-js": ">=2.0.0" }, "optionalPeers": ["react", "solid-js"] }, "sha512-7hClRwjjXa9BadRiA8HKrtLVtzU+LCGIk7i+a2oc9JsvuL5hVya4usqG8lvRGgC+q3QGWV2LiXV1DG0PbwHAFA=="],
 
-    "@hull-lang/vite": ["@hull-lang/vite@0.15.0", "", { "dependencies": { "@hull-lang/sdk": "0.15.0" }, "peerDependencies": { "vite": ">=6.0.0" }, "bin": { "hull-vite": "dist/cli.js" } }, "sha512-mxdZ6NJ7TpxzaU9kCHNkJOtlRll8jMn11UWKnopne+LSmBFWzMq/otRVY2LzJljAAA7aDhXvqvxy/bIgEUXjXQ=="],
+    "@hull-lang/vite": ["@hull-lang/vite@0.16.0", "", { "dependencies": { "@hull-lang/sdk": "0.16.0" }, "peerDependencies": { "vite": ">=6.0.0" }, "bin": { "hull-vite": "dist/cli.js" } }, "sha512-8UTZnuv5SiTCFVNlf6ebmPWWgsTf+NPSo9NgqpZXgEqpUZy+b4C6L/9rgewOXyyiXtd1w/Wu0Qao5ZmKCPYrmA=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.163.0", "", {}, "sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w=="],
 
