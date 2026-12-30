@@ -11,6 +11,7 @@ import {
   type CustomPbrShaderHook,
   type PbrDrawOptions,
   type PbrMeshUpdateOptions,
+  type PbrTonemapMode,
 } from "../pbr/pass.ts";
 import { bakeMegaBufGlobalIndices } from "../pbr/tex_pack.ts";
 import { createLightBank, type LightBank } from "./lights.ts";
@@ -62,6 +63,8 @@ export interface LitPbrMeshPassOptions {
   readonly shader?: CustomPbrShaderHook;
   /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
   readonly userParam?: number;
+  /** Display transform applied in stock fragment shader (`"aces"` default, `"agx"`, or `"none"` for scene-linear HDR). */
+  readonly tonemap?: PbrTonemapMode;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
   readonly boneMatsBuffer?: GPUBuffer;
@@ -129,7 +132,9 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
         fsBindings: LIT_PBR_ENTRY_BINDINGS.fs_pbr_lit,
       };
 
-  const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
+  const isHdrFormat = opts.format === "rgba16float" || opts.format === "rg11b10ufloat";
+  let tonemapMode: PbrTonemapMode = opts.tonemap ?? (isHdrFormat ? "none" : "aces");
+  const encodeSrgb = opts.encodeSrgb ?? (tonemapMode !== "none" && !opts.format.endsWith("-srgb") && !isHdrFormat);
   const owned: GPUBuffer[] = [];
   let ownedLights: LightBank | null = null;
   let sceneBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer, transformsBuf: GPUBuffer;
@@ -246,8 +251,8 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     optsScratch[0] = lightBank.lightCount;
     optsScratch[1] = shadowStrength;
     optsScratch[2] = matOverride;
-    optsScratch[3] = 0;
-    optsScratch[4] = encodeSrgb ? 1.0 : 0.0;
+    optsScratch[3] = tonemapMode === "agx" ? 1.0 : tonemapMode === "none" ? 2.0 : 0.0;
+    optsScratch[4] = encodeSrgb && tonemapMode !== "none" ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
     optsScratch[6] = userParam;
     optsScratch[7] = lastDefaultMat;
@@ -274,6 +279,7 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
       if (uOpts?.materialOverride !== undefined) lastMatOverride = uOpts.materialOverride;
       if (uOpts?.shadowStrength !== undefined) shadowStrength = Math.max(0, Math.min(1, uOpts.shadowStrength));
       if (uOpts?.userParam !== undefined) userParam = uOpts.userParam;
+      if (uOpts?.tonemap !== undefined) tonemapMode = uOpts.tonemap;
     },
     draw(pass, mesh, instanceCount = 1, firstInstance = 0, drawOpts) {
       if (disposed || instanceCount <= 0) return;

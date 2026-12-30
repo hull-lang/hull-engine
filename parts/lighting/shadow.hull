@@ -36,22 +36,14 @@ fn shadow_xform_clip(
   let fl = t.flags[ti]
   let sc = select(0.0, t.scale[ti], fl != u32(0) or su.params1.y > 0.5)
   let alpha = clamp(su.params1.x, 0.0, 1.0)
-  let pi: f32 = 3.14159265
-  let tau: f32 = 6.2831853
-  let prev_yaw = t.prev_yaw[ti]
-  let raw_dyaw = t.yaw[ti] - prev_yaw
-  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
-  let yaw = prev_yaw + wrapped_dyaw * alpha
-  let cy = cos(yaw)
-  let sy = sin(yaw)
+  let yaw = pbr_wrap_angle_lerp(t.prev_yaw[ti], t.yaw[ti], alpha)
+  let pitch = pbr_wrap_angle_lerp(t.prev_pitch[ti], t.pitch[ti], alpha)
+  let roll = pbr_wrap_angle_lerp(t.prev_roll[ti], t.roll[ti], alpha)
   let px = mix(t.prev_pos_x[ti], t.pos_x[ti], alpha)
   let py = mix(t.prev_pos_y[ti], t.pos_y[ti], alpha)
   let pz = mix(t.prev_pos_z[ti], t.pos_z[ti], alpha)
-  let lp = lp_in * sc
-  let wx = px + lp.x * cy + lp.z * sy
-  let wy = py + lp.y
-  let wz = pz - lp.x * sy + lp.z * cy
-  return ShadowVsOut(su.light_vp * Vec4(wx, wy, wz, 1.0))
+  let rp = pbr_rotate_euler(lp_in * sc, yaw, pitch, roll)
+  return ShadowVsOut(su.light_vp * Vec4(px + rp.x, py + rp.y, pz + rp.z, 1.0))
 }
 
 @vertex
@@ -204,7 +196,15 @@ fn fs_pbr_lit(
   let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)
   let fogged = mix(lit, u.fog_color_density.xyz, fog_t)
 
-  let mapped = pbr_aces_tonemap(fogged, u.key_color_exposure.w)
+  let tm = fo.draw0.w
+  let exp_val = max(u.key_color_exposure.w, 0.0001)
+  let mapped = if tm > 1.5 {
+    max(fogged, Vec3(0.0)) * exp_val
+  } else if tm > 0.5 {
+    pbr_agx_tonemap(fogged, exp_val)
+  } else {
+    pbr_aces_tonemap(fogged, exp_val)
+  }
   let srgb = pbr_linear_to_srgb(mapped)
   let out_rgb = mix(mapped, srgb, step(0.5, fo.flags0.x))
   return Vec4(out_rgb, albedo_a.a)

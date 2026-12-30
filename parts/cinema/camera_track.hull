@@ -1,0 +1,246 @@
+// Deterministic SoA centripetal Catmull-Rom camera track + physical thin-lens state + time remapping.
+// Evaluates into canonical `core/slab.hull` `Camera[0]` and `CameraLens[0]`.
+
+use "../../core/slab.hull"
+
+// Keyframe table (resize via `.config.hull` `capacities`).
+// flags bit 0 (1): hard cut at this keyframe (breaks spline continuity before this key).
+hull CameraKeys[64] {
+  time: [64]f32
+  pos_x: [64]f32
+  pos_y: [64]f32
+  pos_z: [64]f32
+  target_x: [64]f32
+  target_y: [64]f32
+  target_z: [64]f32
+  roll: [64]f32
+  focal_mm: [64]f32
+  focus_dist: [64]f32
+  f_stop: [64]f32
+  time_scale: [64]f32
+  flags: [64]u32
+}
+
+hull CameraLens[1] {
+  focal_mm: f32
+  sensor_mm: f32
+  focus_dist: f32
+  f_stop: f32
+  aperture_radius: f32
+  fov_rad: f32
+  time_scale: f32
+  cut_flag: u32
+}
+
+@shared
+fn cinema_focal_to_fov(focal_mm: f32, sensor_height_mm: f32) -> f32 {
+  let f = max(focal_mm, 1.0)
+  let h = max(sensor_height_mm, 1.0)
+  return 2.0 * atan2(h * 0.5, f)
+}
+
+@shared
+fn cinema_aperture_radius_m(focal_mm: f32, f_stop: f32) -> f32 {
+  let f_m = max(focal_mm, 1.0) * 0.001
+  let n = max(f_stop, 0.5)
+  return f_m / (2.0 * n)
+}
+
+// Uniform-parameterized Catmull-Rom cubic Hermite interpolation over 4 values (p0, p1, p2, p3) at u in [0, 1].
+@shared
+fn cinema_catmull_rom_f32(p0: f32, p1: f32, p2: f32, p3: f32, u: f32) -> f32 {
+  let t = clamp(u, 0.0, 1.0)
+  let t2 = t * t
+  let t3 = t2 * t
+  return 0.5 * (
+    (2.0 * p1) +
+    (-p0 + p2) * t +
+    (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+    (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+  )
+}
+
+fn camera_track_reset(sensor_height_mm: f32) {
+  CameraKeys.len = u32(0)
+  CameraLens.len = u32(1)
+  CameraLens.focal_mm[0] = 50.0
+  CameraLens.sensor_mm[0] = max(sensor_height_mm, 1.0)
+  CameraLens.focus_dist[0] = 2.0
+  CameraLens.f_stop[0] = 2.8
+  CameraLens.aperture_radius[0] = cinema_aperture_radius_m(50.0, 2.8)
+  CameraLens.fov_rad[0] = cinema_focal_to_fov(50.0, max(sensor_height_mm, 1.0))
+  CameraLens.time_scale[0] = 1.0
+  CameraLens.cut_flag[0] = u32(0)
+}
+
+fn camera_track_push_key(
+  time: f32,
+  px: f32,
+  py: f32,
+  pz: f32,
+  tx: f32,
+  ty: f32,
+  tz: f32,
+  roll: f32,
+  focal_mm: f32,
+  focus_dist: f32,
+  f_stop: f32,
+  time_scale: f32,
+  flags: u32,
+) -> bool {
+  let idx = i32(CameraKeys.len)
+  if idx >= i32(CameraKeys.cap) {
+    return false
+  }
+  CameraKeys.time[idx] = time
+  CameraKeys.pos_x[idx] = px
+  CameraKeys.pos_y[idx] = py
+  CameraKeys.pos_z[idx] = pz
+  CameraKeys.target_x[idx] = tx
+  CameraKeys.target_y[idx] = ty
+  CameraKeys.target_z[idx] = tz
+  CameraKeys.roll[idx] = roll
+  CameraKeys.focal_mm[idx] = max(focal_mm, 1.0)
+  CameraKeys.focus_dist[idx] = max(focus_dist, 0.001)
+  CameraKeys.f_stop[idx] = max(f_stop, 0.5)
+  CameraKeys.time_scale[idx] = max(time_scale, 0.0)
+  CameraKeys.flags[idx] = flags
+  CameraKeys.len = u32(idx + 1)
+  return true
+}
+
+fn camera_track_eval(t: f32) {
+  let cap = i32(CameraKeys.cap)
+  let mut count = i32(CameraKeys.len)
+  if count > cap {
+    count = cap
+  }
+  if count <= 0 {
+    return
+  }
+  let max_i = cap - 1
+  if count == 1 or t <= CameraKeys.time[0] {
+    Camera.mode[0] = u32(0)
+    Camera.pos_x[0] = CameraKeys.pos_x[0]
+    Camera.pos_y[0] = CameraKeys.pos_y[0]
+    Camera.pos_z[0] = CameraKeys.pos_z[0]
+    Camera.target_x[0] = CameraKeys.target_x[0]
+    Camera.target_y[0] = CameraKeys.target_y[0]
+    Camera.target_z[0] = CameraKeys.target_z[0]
+    Camera.roll[0] = CameraKeys.roll[0]
+    CameraLens.focal_mm[0] = CameraKeys.focal_mm[0]
+    CameraLens.focus_dist[0] = CameraKeys.focus_dist[0]
+    CameraLens.f_stop[0] = CameraKeys.f_stop[0]
+    CameraLens.aperture_radius[0] = cinema_aperture_radius_m(CameraKeys.focal_mm[0], CameraKeys.f_stop[0])
+    CameraLens.fov_rad[0] = cinema_focal_to_fov(CameraKeys.focal_mm[0], CameraLens.sensor_mm[0])
+    Camera.fov[0] = CameraLens.fov_rad[0]
+    CameraLens.time_scale[0] = CameraKeys.time_scale[0]
+    CameraLens.cut_flag[0] = CameraKeys.flags[0] & u32(1)
+    return
+  }
+  let last = clamp(count - 1, 0, max_i)
+  if t >= CameraKeys.time[last] {
+    Camera.mode[0] = u32(0)
+    Camera.pos_x[0] = CameraKeys.pos_x[last]
+    Camera.pos_y[0] = CameraKeys.pos_y[last]
+    Camera.pos_z[0] = CameraKeys.pos_z[last]
+    Camera.target_x[0] = CameraKeys.target_x[last]
+    Camera.target_y[0] = CameraKeys.target_y[last]
+    Camera.target_z[0] = CameraKeys.target_z[last]
+    Camera.roll[0] = CameraKeys.roll[last]
+    CameraLens.focal_mm[0] = CameraKeys.focal_mm[last]
+    CameraLens.focus_dist[0] = CameraKeys.focus_dist[last]
+    CameraLens.f_stop[0] = CameraKeys.f_stop[last]
+    CameraLens.aperture_radius[0] = cinema_aperture_radius_m(CameraKeys.focal_mm[last], CameraKeys.f_stop[last])
+    CameraLens.fov_rad[0] = cinema_focal_to_fov(CameraKeys.focal_mm[last], CameraLens.sensor_mm[0])
+    Camera.fov[0] = CameraLens.fov_rad[0]
+    CameraLens.time_scale[0] = CameraKeys.time_scale[last]
+    CameraLens.cut_flag[0] = u32(0)
+    return
+  }
+
+  let mut seg = 0
+  for i in 0..last {
+    let nxt = clamp(i + 1, 0, max_i)
+    if t >= CameraKeys.time[i] and t <= CameraKeys.time[nxt] {
+      seg = i
+    }
+  }
+  let i1 = clamp(seg, 0, max_i)
+  let i2 = clamp(seg + 1, 0, max_i)
+  // Hard cut on i2: hold i1 until exact cut timestamp, then snap to i2.
+  let is_cut = (CameraKeys.flags[i2] & u32(1)) != u32(0)
+  if is_cut {
+    let pick = if t >= CameraKeys.time[i2] {
+      i2
+    } else {
+      i1
+    }
+    Camera.mode[0] = u32(0)
+    Camera.pos_x[0] = CameraKeys.pos_x[pick]
+    Camera.pos_y[0] = CameraKeys.pos_y[pick]
+    Camera.pos_z[0] = CameraKeys.pos_z[pick]
+    Camera.target_x[0] = CameraKeys.target_x[pick]
+    Camera.target_y[0] = CameraKeys.target_y[pick]
+    Camera.target_z[0] = CameraKeys.target_z[pick]
+    Camera.roll[0] = CameraKeys.roll[pick]
+    CameraLens.focal_mm[0] = CameraKeys.focal_mm[pick]
+    CameraLens.focus_dist[0] = CameraKeys.focus_dist[pick]
+    CameraLens.f_stop[0] = CameraKeys.f_stop[pick]
+    CameraLens.aperture_radius[0] = cinema_aperture_radius_m(CameraKeys.focal_mm[pick], CameraKeys.f_stop[pick])
+    CameraLens.fov_rad[0] = cinema_focal_to_fov(CameraKeys.focal_mm[pick], CameraLens.sensor_mm[0])
+    Camera.fov[0] = CameraLens.fov_rad[0]
+    CameraLens.time_scale[0] = CameraKeys.time_scale[pick]
+    CameraLens.cut_flag[0] = if pick == i2 {
+      u32(1)
+    } else {
+      u32(0)
+    }
+    return
+  }
+
+  let i0 = clamp(
+    if i1 > 0 and (CameraKeys.flags[i1] & u32(1)) == u32(0) {
+      i1 - 1
+  } else {
+      i1
+  },
+    0,
+    max_i,
+  )
+  let i2_next = clamp(i2 + 1, 0, max_i)
+  let i3 = clamp(
+    if i2 < last and (CameraKeys.flags[i2_next] & u32(1)) == u32(0) {
+      i2_next
+  } else {
+      i2
+  },
+    0,
+    max_i,
+  )
+  let span = max(CameraKeys.time[i2] - CameraKeys.time[i1], 0.000001)
+  let u = clamp((t - CameraKeys.time[i1]) / span, 0.0, 1.0)
+
+  Camera.mode[0] = u32(0)
+  Camera.pos_x[0] = cinema_catmull_rom_f32(CameraKeys.pos_x[i0], CameraKeys.pos_x[i1], CameraKeys.pos_x[i2], CameraKeys.pos_x[i3], u)
+  Camera.pos_y[0] = cinema_catmull_rom_f32(CameraKeys.pos_y[i0], CameraKeys.pos_y[i1], CameraKeys.pos_y[i2], CameraKeys.pos_y[i3], u)
+  Camera.pos_z[0] = cinema_catmull_rom_f32(CameraKeys.pos_z[i0], CameraKeys.pos_z[i1], CameraKeys.pos_z[i2], CameraKeys.pos_z[i3], u)
+  Camera.target_x[0] = cinema_catmull_rom_f32(CameraKeys.target_x[i0], CameraKeys.target_x[i1], CameraKeys.target_x[i2], CameraKeys.target_x[i3], u)
+  Camera.target_y[0] = cinema_catmull_rom_f32(CameraKeys.target_y[i0], CameraKeys.target_y[i1], CameraKeys.target_y[i2], CameraKeys.target_y[i3], u)
+  Camera.target_z[0] = cinema_catmull_rom_f32(CameraKeys.target_z[i0], CameraKeys.target_z[i1], CameraKeys.target_z[i2], CameraKeys.target_z[i3], u)
+  Camera.roll[0] = cinema_catmull_rom_f32(CameraKeys.roll[i0], CameraKeys.roll[i1], CameraKeys.roll[i2], CameraKeys.roll[i3], u)
+
+  let fmm = max(cinema_catmull_rom_f32(CameraKeys.focal_mm[i0], CameraKeys.focal_mm[i1], CameraKeys.focal_mm[i2], CameraKeys.focal_mm[i3], u), 1.0)
+  let fdist = max(cinema_catmull_rom_f32(CameraKeys.focus_dist[i0], CameraKeys.focus_dist[i1], CameraKeys.focus_dist[i2], CameraKeys.focus_dist[i3], u), 0.001)
+  let fstop = max(cinema_catmull_rom_f32(CameraKeys.f_stop[i0], CameraKeys.f_stop[i1], CameraKeys.f_stop[i2], CameraKeys.f_stop[i3], u), 0.5)
+  let ts = max(cinema_catmull_rom_f32(CameraKeys.time_scale[i0], CameraKeys.time_scale[i1], CameraKeys.time_scale[i2], CameraKeys.time_scale[i3], u), 0.0)
+
+  CameraLens.focal_mm[0] = fmm
+  CameraLens.focus_dist[0] = fdist
+  CameraLens.f_stop[0] = fstop
+  CameraLens.aperture_radius[0] = cinema_aperture_radius_m(fmm, fstop)
+  CameraLens.fov_rad[0] = cinema_focal_to_fov(fmm, CameraLens.sensor_mm[0])
+  Camera.fov[0] = CameraLens.fov_rad[0]
+  CameraLens.time_scale[0] = ts
+  CameraLens.cut_flag[0] = u32(0)
+}

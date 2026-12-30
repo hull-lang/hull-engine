@@ -278,6 +278,80 @@ describe.skipIf(!HAS_DAWN && process.env["HULL_REQUIRE_DAWN"] !== "1")("Dawn/Met
           expect(glbAlphaPx[0]).toBeGreaterThan(glbAlphaPx[2] + 30);
         } finally { glbPass.dispose(); }
       }
+
+      // 6. AgX tonemap, rgba16float scene-linear HDR bypass, and 3D Euler pitch rotation on real Dawn GPU
+      pbrPass.update(env, { defaultMaterialId: greenMatId, materialOverride: -1, tonemap: "agx" });
+      const agxGreen = await readPx((p) => pbrPass.draw(p, "quad_front"));
+      expect(agxGreen[1]).toBeGreaterThan(agxGreen[0] + 30);
+
+      const hdrTex = dev.createTexture({
+        size: [W, H, 1],
+        format: "rgba16float",
+        usage: TEX_RENDER_ATTACHMENT | TEX_COPY_SRC,
+      });
+      const hdrPass = passMod["createPbrMeshPass"]({
+        device: dev,
+        format: "rgba16float",
+        megaBuf,
+        materialBank: bank,
+        msaaCount: 1,
+      });
+      const hdrBpr = alignBytesPerRow(W * 8);
+      const hdrRb = dev.createBuffer({ size: hdrBpr * H, usage: BUF_MAP_READ | BUF_COPY_DST });
+      try {
+        hdrPass.update(env, { defaultMaterialId: greenMatId, materialOverride: -1 });
+        const enc = dev.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view: hdrTex.createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+          depthStencilAttachment: { view: rt.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard" },
+        });
+        hdrPass.draw(pass, "quad_front");
+        pass.end();
+        enc.copyTextureToBuffer({ texture: hdrTex }, { buffer: hdrRb, bytesPerRow: hdrBpr, rowsPerImage: H }, { width: W, height: H, depthOrArrayLayers: 1 });
+        dev.queue.submit([enc.finish()]);
+        await hdrRb.mapAsync(BUF_MAP_READ);
+        const f16 = new Uint16Array(hdrRb.getMappedRange());
+        const pxIdx = Math.floor(H / 2) * (hdrBpr / 2) + Math.floor(W / 2) * 4;
+        // Green channel half-float bit pattern must be non-zero positive linear radiance
+        const gBits = f16[pxIdx + 1] ?? 0;
+        const rBits = f16[pxIdx] ?? 0;
+        hdrRb.unmap();
+        expect(gBits).toBeGreaterThan(rBits);
+      } finally {
+        hdrRb.destroy();
+        hdrPass.dispose();
+        hdrTex.destroy();
+      }
+
+      // 3D Euler pitch = PI flips quad_front (+Z) to face -Z so single-sided greenMatId culls it
+      const slabMod = await vite.ssrLoadModule("/core/slab.hull?wasm");
+      const pbrShaderMod = await vite.ssrLoadModule("/parts/pbr/mesh_pbr.hull?render");
+      const tfLayout = slabMod["HULL_LAYOUT"].tables.Transforms;
+      const pitchBuf = dev.createBuffer({
+        size: pbrShaderMod["STRUCT_SIZES"].TransformsSlab,
+        usage: BUF_STORAGE | BUF_COPY_DST,
+      });
+      const pitchPass = passMod["createPbrMeshPass"]({
+        device: dev,
+        format,
+        megaBuf,
+        materialBank: bank,
+        transformsBuffer: pitchBuf,
+        msaaCount: 1,
+      });
+      try {
+        dev.queue.writeBuffer(pitchBuf, 0, new Uint32Array([1, 0, 0, 0]));
+        dev.queue.writeBuffer(pitchBuf, tfLayout.columns.scale.offset - tfLayout.baseOffset, new Float32Array([1.0]));
+        dev.queue.writeBuffer(pitchBuf, tfLayout.columns.flags.offset - tfLayout.baseOffset, new Uint32Array([0xffffffff]));
+        dev.queue.writeBuffer(pitchBuf, tfLayout.columns.pitch.offset - tfLayout.baseOffset, new Float32Array([Math.PI]));
+        dev.queue.writeBuffer(pitchBuf, tfLayout.columns.prev_pitch.offset - tfLayout.baseOffset, new Float32Array([Math.PI]));
+        pitchPass.update(env, { defaultMaterialId: greenMatId, materialOverride: -1 });
+        const pitchedCulled = await readPx((p) => pitchPass.draw(p, "quad_front"));
+        expect(pitchedCulled).toEqual([0, 0, 0]);
+      } finally {
+        pitchPass.dispose();
+        pitchBuf.destroy();
+      }
     } finally {
       colorTex.destroy(); pbrPass.dispose(); bank.dispose(); destroyCoreRenderTargets(rt);
     }

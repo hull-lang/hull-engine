@@ -50,6 +50,14 @@ export interface CustomPbrShaderHook {
   readonly extraResources?: Readonly<Record<string, GPUBindingResource>>;
 }
 
+export type PbrTonemapMode = "aces" | "agx" | "none";
+
+function tonemapToFloat(mode: PbrTonemapMode): number {
+  if (mode === "agx") return 1.0;
+  if (mode === "none") return 2.0;
+  return 0.0;
+}
+
 export interface PbrMeshPassOptions {
   readonly device: GPUDevice;
   readonly format: GPUTextureFormat;
@@ -59,6 +67,8 @@ export interface PbrMeshPassOptions {
   readonly shader?: CustomPbrShaderHook;
   /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
   readonly userParam?: number;
+  /** Display transform applied in stock fragment shader (`"aces"` default, `"agx"`, or `"none"` for scene-linear HDR). */
+  readonly tonemap?: PbrTonemapMode;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
   readonly boneMatsBuffer?: GPUBuffer;
@@ -77,6 +87,7 @@ export interface PbrMeshUpdateOptions {
   readonly materialOverride?: number;
   /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
   readonly userParam?: number;
+  readonly tonemap?: PbrTonemapMode;
 }
 
 export interface PbrDrawOptions {
@@ -170,7 +181,9 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       };
   const { vsBindings, fsBindings } = resolvedBindings;
 
-  const encodeSrgb = opts.encodeSrgb ?? !opts.format.endsWith("-srgb");
+  const isHdrFormat = opts.format === "rgba16float" || opts.format === "rg11b10ufloat";
+  let tonemapMode: PbrTonemapMode = opts.tonemap ?? (isHdrFormat ? "none" : "aces");
+  const encodeSrgb = opts.encodeSrgb ?? (tonemapMode !== "none" && !opts.format.endsWith("-srgb") && !isHdrFormat);
   const owned: GPUBuffer[] = [];
   let sceneUniformBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
   let skinBuf: GPUBuffer | null = null;
@@ -295,8 +308,8 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
     optsScratch[0] = 0;
     optsScratch[1] = 0;
     optsScratch[2] = matOverride;
-    optsScratch[3] = 0;
-    optsScratch[4] = encodeSrgb ? 1.0 : 0.0;
+    optsScratch[3] = tonemapToFloat(tonemapMode);
+    optsScratch[4] = encodeSrgb && tonemapMode !== "none" ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
     optsScratch[6] = userParam;
     optsScratch[7] = lastDefaultMat;
@@ -322,6 +335,7 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
       if (updateOpts?.defaultMaterialId !== undefined) lastDefaultMat = updateOpts.defaultMaterialId;
       if (updateOpts?.materialOverride !== undefined) lastMatOverride = updateOpts.materialOverride;
       if (updateOpts?.userParam !== undefined) userParam = updateOpts.userParam;
+      if (updateOpts?.tonemap !== undefined) tonemapMode = updateOpts.tonemap;
     },
     draw(pass, mesh, instanceCount = 1, firstInstance = 0, drawOpts) {
       if (disposed || instanceCount <= 0) return;

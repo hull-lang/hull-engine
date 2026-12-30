@@ -10,7 +10,7 @@ use "./surface.hull"
 use "./brdf.hull"
 
 uniform hull PbrFrameOpts[1] {
-  // x: reserved/light_count, y: reserved/shadow_strength, z: material_override (<0 uses Transforms.flags / default_mat_id), w: reserved
+  // x: reserved/light_count, y: reserved/shadow_strength, z: material_override (<0 uses Transforms.flags / default_mat_id), w: tonemap_mode (0=aces, 1=agx, 2=none/linear HDR)
   draw0: Vec4
   // x: encode_srgb (0/1), y: render_alpha (0..1), z: user_param (free float for custom user-space shaders), w: default_mat_id
   flags0: Vec4
@@ -64,30 +64,18 @@ fn pbr_build_vs_out(
   let fl = t.flags[ti]
   let sc = select(0.0, t.scale[ti], fl != u32(0) or fo.draw0.z >= 0.0)
   let alpha = clamp(fo.flags0.y, 0.0, 1.0)
-  let pi: f32 = 3.14159265
-  let tau: f32 = 6.2831853
-  let prev_yaw = t.prev_yaw[ti]
-  let raw_dyaw = t.yaw[ti] - prev_yaw
-  let wrapped_dyaw = raw_dyaw - floor((raw_dyaw + pi) / tau) * tau
-  let yaw = prev_yaw + wrapped_dyaw * alpha
-  let cy = cos(yaw)
-  let sy = sin(yaw)
+  let yaw = pbr_wrap_angle_lerp(t.prev_yaw[ti], t.yaw[ti], alpha)
+  let pitch = pbr_wrap_angle_lerp(t.prev_pitch[ti], t.pitch[ti], alpha)
+  let roll = pbr_wrap_angle_lerp(t.prev_roll[ti], t.roll[ti], alpha)
 
   let px = mix(t.prev_pos_x[ti], t.pos_x[ti], alpha)
   let py = mix(t.prev_pos_y[ti], t.pos_y[ti], alpha)
   let pz = mix(t.prev_pos_z[ti], t.pos_z[ti], alpha)
 
-  let sx = lp.x * sc
-  let sy_p = lp.y * sc
-  let sz = lp.z * sc
-  let wx = px + sx * cy + sz * sy
-  let wy = py + sy_p
-  let wz = pz - sx * sy + sz * cy
+  let rp = pbr_rotate_euler(lp * sc, yaw, pitch, roll)
+  let wp = Vec3(px + rp.x, py + rp.y, pz + rp.z)
 
-  let wnx = ln.x * cy + ln.z * sy
-  let wny = ln.y
-  let wnz = -ln.x * sy + ln.z * cy
-  let wn_raw = Vec3(wnx, wny, wnz)
+  let wn_raw = pbr_rotate_euler(ln, yaw, pitch, roll)
   let wn_len = length(wn_raw)
   let wn = select(Vec3(0.0, 1.0, 0.0), wn_raw / max(wn_len, 0.0001), wn_len > 0.0001)
 
@@ -95,7 +83,6 @@ fn pbr_build_vs_out(
   let use_default_mat = fl == u32(0) or fl == u32(4294967295)
   let mat_from_tf = select(fl, def_mat, use_default_mat)
   let mat_id = select(mat_from_tf, u32(fo.draw0.z), fo.draw0.z >= 0.0)
-  let wp = Vec3(wx, wy, wz)
   let cp = u.view_proj * Vec4(wp, 1.0)
   let has_vcol = select(0.0, 1.0, bitcast_u32(uvc.z) != u32(0))
   let vcol = pbr_unpack_vcolor(uvc.z)
@@ -242,7 +229,15 @@ fn fs_pbr_mesh(
   let fog_t = smoothstep(u.ambient_sky_fog_start.w, u.ambient_ground_fog_end.w, dist) * clamp(u.fog_color_density.w, 0.0, 1.0)
   let fogged = mix(lit, u.fog_color_density.xyz, fog_t)
 
-  let mapped = pbr_aces_tonemap(fogged, u.key_color_exposure.w)
+  let tm = fo.draw0.w
+  let exp_val = max(u.key_color_exposure.w, 0.0001)
+  let mapped = if tm > 1.5 {
+    max(fogged, Vec3(0.0)) * exp_val
+  } else if tm > 0.5 {
+    pbr_agx_tonemap(fogged, exp_val)
+  } else {
+    pbr_aces_tonemap(fogged, exp_val)
+  }
   let srgb = pbr_linear_to_srgb(mapped)
   let out_rgb = mix(mapped, srgb, step(0.5, fo.flags0.x))
   return Vec4(out_rgb, albedo_a.a)
