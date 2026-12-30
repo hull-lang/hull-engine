@@ -99,6 +99,20 @@ describe("parts/cinema camera tracks, BeatGrid, 3D Euler PBR transforms, and AgX
     const sB = integrateTrackSimTime(smoothRamp, 28 / 24 + 1e-6);
     expect(sB).toBeGreaterThanOrEqual(sA);
 
+    // Exact dyadic root fixture [35/32, 3/32, 3/32, 35/32] (hits fm === 0 at u = 0.5 -> must never jump backward!)
+    const exactRootRamp: CameraKeyframe[] = [
+      { timeSec: 0, position: [0, 0, 2], target: [0, 0, 0], timeScale: 35 / 32 },
+      { timeSec: 1, position: [0, 0, 2], target: [0, 0, 0], timeScale: 3 / 32 },
+      { timeSec: 2, position: [0, 0, 2], target: [0, 0, 0], timeScale: 3 / 32 },
+      { timeSec: 3, position: [0, 0, 2], target: [0, 0, 0], timeScale: 35 / 32 },
+    ];
+    let prevExact = 0;
+    for (const t of [1.25, 1.499999, 1.5, 1.500001, 1.75, 2.0]) {
+      const s = integrateTrackSimTime(exactRootRamp, t);
+      expect(s).toBeGreaterThanOrEqual(prevExact);
+      prevExact = s;
+    }
+
     // Negative controls: NaN inputs throw; 1.01s track with jump at t=1.0s fails continuity (ceil frame coverage)
     expect(() =>
       evaluateCameraTrack([{ timeSec: 0, position: [Number.NaN, 0, 2], target: [0, 0, 0] }], 0, 1.0),
@@ -183,10 +197,11 @@ pub action test_math() effects pure {
   Out.near_vert_y[0] = Camera.up_y[0]
   Out.near_vert_z[0] = Camera.up_z[0]
 
-  // 1c. Shortest-arc wrapped roll (+170 deg -> -170 deg) passes through 180 deg (upY ~ -1), NOT 0 deg (+1)
+  // 1c. Shortest-arc wrapped roll (+170 deg -> -170 deg -> 0 deg) at t=0.5 matches TS endpoint slerp (upY ~ -1, upX ~ 0)
   camera_track_reset(15.0)
   let _wr0 = camera_track_push_key(0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.9670597, 50.0, 2.0, 2.8, 1.0, u32(0))
   let _wr1 = camera_track_push_key(1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, -2.9670597, 50.0, 2.0, 2.8, 1.0, u32(0))
+  let _wr2 = camera_track_push_key(2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 50.0, 2.0, 2.8, 1.0, u32(0))
   camera_track_eval(0.5)
   Out.wrap_roll_y[0] = Camera.up_y[0]
 

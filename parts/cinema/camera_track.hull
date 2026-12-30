@@ -338,14 +338,9 @@ fn camera_track_eval(t: f32) {
   let ty = cinema_bg_eval(t0y, t1y, t2y, t3y, tt1, tt2, tt3, tt)
   let tz = cinema_bg_eval(t0z, t1z, t2z, t3z, tt1, tt2, tt3, tt)
 
-  // Shortest-arc unwrapped roll interpolation across +-pi (matches TS quaternion slerp).
+  // Shortest-arc linear roll interpolation across +-pi (matches TS endpoint quaternion slerp).
   let r1 = CameraKeys.roll[i1]
-  let r2 = r1 + cinema_wrap_delta(r1, CameraKeys.roll[i2])
-  let r0_raw = r1 + cinema_wrap_delta(r1, CameraKeys.roll[i0])
-  let r3_raw = r2 + cinema_wrap_delta(r2, CameraKeys.roll[i3])
-  let r0 = select(2.0 * r1 - r2, r0_raw, has_prev)
-  let r3 = select(2.0 * r2 - r1, r3_raw, has_next)
-  let roll = cinema_catmull_rom_f32(r0, r1, r2, r3, u)
+  let roll = r1 + cinema_wrap_delta(r1, CameraKeys.roll[i2]) * u
 
   Camera.mode[0] = u32(0)
   Camera.pos_x[0] = px

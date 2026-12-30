@@ -196,10 +196,12 @@ function evalCubicPoly(c0: number, c1: number, c2: number, c3: number, u: number
 function bisectCubicRoot(c0: number, c1: number, c2: number, c3: number, lo: number, hi: number): number {
   let a = lo, b = hi;
   let fa = evalCubicPoly(c0, c1, c2, c3, a);
+  if (fa === 0) return a;
   for (let i = 0; i < 56; i += 1) {
     const mid = 0.5 * (a + b);
     const fm = evalCubicPoly(c0, c1, c2, c3, mid);
-    if ((fa <= 0 && fm <= 0) || (fa >= 0 && fm >= 0)) {
+    if (fm === 0) return mid;
+    if ((fa < 0 && fm < 0) || (fa > 0 && fm > 0)) {
       a = mid;
       fa = fm;
     } else {
