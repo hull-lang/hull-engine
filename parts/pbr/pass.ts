@@ -52,7 +52,7 @@ export interface CustomPbrShaderHook {
 
 export type PbrTonemapMode = "aces" | "agx" | "none";
 
-function tonemapToFloat(mode: PbrTonemapMode): number {
+export function pbrTonemapToFloat(mode: PbrTonemapMode): number {
   if (mode === "agx") return 1.0;
   if (mode === "none") return 2.0;
   return 0.0;
@@ -67,7 +67,7 @@ export interface PbrMeshPassOptions {
   readonly shader?: CustomPbrShaderHook;
   /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
   readonly userParam?: number;
-  /** Display transform applied in stock fragment shader (`"aces"` default, `"agx"`, or `"none"` for scene-linear HDR). */
+  /** Display transform in stock fragment shader: defaults to `"none"` on `rgba16float`/`rg11b10ufloat` HDR targets, `"aces"` otherwise (`"agx"` enables AgX). */
   readonly tonemap?: PbrTonemapMode;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
@@ -76,6 +76,7 @@ export interface PbrMeshPassOptions {
   readonly depthFormat?: GPUTextureFormat;
   readonly skinned?: boolean;
   readonly culled?: boolean;
+  /** Manual sRGB encode override. Defaults to `!format.endsWith("-srgb") && !isHdrFormat && tonemap !== "none"` evaluated dynamically per draw. */
   readonly encodeSrgb?: boolean;
   readonly cullMode?: GPUCullMode;
   readonly label?: string;
@@ -102,44 +103,31 @@ export interface PbrMeshPass {
   dispose(): void;
 }
 
-const BUF_COPY_DST = 0x0008;
-const BUF_UNIFORM = 0x0040;
-const BUF_STORAGE = 0x0080;
+const BUF_COPY_DST = 0x0008, BUF_UNIFORM = 0x0040, BUF_STORAGE = 0x0080;
 
 function hasWgslEntryStage(code: string, stage: "vertex" | "fragment", entry: string): boolean {
   const clean = code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
-  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`@${stage}\\b[^;{}]*\\bfn\\s+${escaped}\\s*\\(`).test(clean);
+  return new RegExp(`@${stage}\\b[^;{}]*\\bfn\\s+${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\(`).test(clean);
 }
 
 /** Validates a CustomPbrShaderHook synchronously (own-property bindings + WGSL stage match) before GPU allocation. */
 export function resolveCustomPbrShaderBindings(
-  caller: string,
-  shader: CustomPbrShaderHook,
-  vsEntry: string,
-  fsEntry: string,
+  caller: string, shader: CustomPbrShaderHook, vsEntry: string, fsEntry: string,
 ): { readonly vsBindings: ShaderBindingMap; readonly fsBindings: ShaderBindingMap } {
   const customVs = Object.prototype.hasOwnProperty.call(shader.entryBindings, vsEntry) ? shader.entryBindings[vsEntry] : undefined;
   const customFs = Object.prototype.hasOwnProperty.call(shader.entryBindings, fsEntry) ? shader.entryBindings[fsEntry] : undefined;
   if (!customVs) throw new Error(`${caller}: custom shader entryBindings missing vertex entry "${vsEntry}"`);
   if (!customFs) throw new Error(`${caller}: custom shader entryBindings missing fragment entry "${fsEntry}"`);
-  if (!hasWgslEntryStage(shader.code, "vertex", vsEntry)) {
-    throw new Error(`${caller}: custom shader entry "${vsEntry}" is not a @vertex entry point`);
-  }
-  if (!hasWgslEntryStage(shader.code, "fragment", fsEntry)) {
-    throw new Error(`${caller}: custom shader entry "${fsEntry}" is not a @fragment entry point`);
-  }
+  if (!hasWgslEntryStage(shader.code, "vertex", vsEntry)) throw new Error(`${caller}: custom shader entry "${vsEntry}" is not a @vertex entry point`);
+  if (!hasWgslEntryStage(shader.code, "fragment", fsEntry)) throw new Error(`${caller}: custom shader entry "${fsEntry}" is not a @fragment entry point`);
   return { vsBindings: customVs, fsBindings: customFs };
 }
 
 function writeDefaultSingleTransform(device: GPUDevice, buf: GPUBuffer): void {
   const tf = SLAB_LAYOUT.tables.Transforms;
-  const scaleOff = tf.columns.scale.offset - tf.baseOffset;
-  const flagsOff = tf.columns.flags.offset - tf.baseOffset;
   device.queue.writeBuffer(buf, 0, new Uint32Array([1, 0, 0, 0]));
-  device.queue.writeBuffer(buf, scaleOff, new Float32Array([1.0]));
-  // 0xffffffff sentinel = visible transform inheriting PbrFrameOpts.defaultMaterialId
-  device.queue.writeBuffer(buf, flagsOff, new Uint32Array([0xffffffff]));
+  device.queue.writeBuffer(buf, tf.columns.scale.offset - tf.baseOffset, new Float32Array([1.0]));
+  device.queue.writeBuffer(buf, tf.columns.flags.offset - tf.baseOffset, new Uint32Array([0xffffffff]));
 }
 
 /** Creates a transactional First-Principles PBR mesh render pass with optional user-space shader hook. */
@@ -183,7 +171,8 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
 
   const isHdrFormat = opts.format === "rgba16float" || opts.format === "rg11b10ufloat";
   let tonemapMode: PbrTonemapMode = opts.tonemap ?? (isHdrFormat ? "none" : "aces");
-  const encodeSrgb = opts.encodeSrgb ?? (tonemapMode !== "none" && !opts.format.endsWith("-srgb") && !isHdrFormat);
+  const defaultEncodeSrgb = !opts.format.endsWith("-srgb") && !isHdrFormat;
+  const explicitEncodeSrgb = opts.encodeSrgb;
   const owned: GPUBuffer[] = [];
   let sceneUniformBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer;
   let skinBuf: GPUBuffer | null = null;
@@ -305,14 +294,9 @@ export function createPbrMeshPass(opts: PbrMeshPassOptions): PbrMeshPass {
   const writeSlotBindGroup = (matOverride: number): GPUBindGroup => {
     const slot = allocSlot(slotCursor++);
     // PbrFrameOptsUniform alphabetical std140 layout: draw0 @ 0..3, flags0 @ 4..7.
-    optsScratch[0] = 0;
-    optsScratch[1] = 0;
-    optsScratch[2] = matOverride;
-    optsScratch[3] = tonemapToFloat(tonemapMode);
-    optsScratch[4] = encodeSrgb && tonemapMode !== "none" ? 1.0 : 0.0;
-    optsScratch[5] = lastAlpha;
-    optsScratch[6] = userParam;
-    optsScratch[7] = lastDefaultMat;
+    optsScratch[0] = 0; optsScratch[1] = 0; optsScratch[2] = matOverride; optsScratch[3] = pbrTonemapToFloat(tonemapMode);
+    optsScratch[4] = (explicitEncodeSrgb ?? (defaultEncodeSrgb && tonemapMode !== "none")) ? 1.0 : 0.0;
+    optsScratch[5] = lastAlpha; optsScratch[6] = userParam; optsScratch[7] = lastDefaultMat;
     device.queue.writeBuffer(slot.buf, 0, optsScratch.buffer, optsScratch.byteOffset, optsScratch.byteLength);
     return slot.bg;
   };

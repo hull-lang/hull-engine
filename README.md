@@ -56,8 +56,9 @@ core/                 Minimal, domain-neutral primitives (depends only on core)
 └── host/             SlabRuntime, `fact_graph.ts`, `bench.ts` (parity + interleaved A/B + WGSL cost parser), fixed-step, input, audio, capture, inspect CLI
 
 parts/                Opt-in subsystems with drop-in presets (depends on core + parts)
-├── pbr/              First-Principles Cook-Torrance GGX PBR, pluggable `.hull?render` shader hooks, material bank, `hull-ntc` f16 compute decoder
-├── lighting/         Dynamic `Lights[64]` point/spot lights + single-pass texel-snapped directional shadow map (PCF 3x3) + composed `createLitPbrMeshPass`
+├── pbr/              First-Principles Cook-Torrance GGX PBR (3D Euler Ry*Rx*Rz, ACES/AgX/linear HDR), shader hooks, material bank, `hull-ntc`
+├── lighting/         Dynamic `Lights[64]` point/spot lights + texel-snapped directional shadow map (3D Euler, PCF 3x3) + `createLitPbrMeshPass`
+├── cinema/           Centripetal Catmull-Rom camera tracks (`camera_track.{hull,ts}`), SO(3) continuity gate (`camera_verify.ts`), and `beat_grid.hull`
 ├── sprites/          GPU-instanced 2D & 2.5D sprites (`Sprites[4096]`), LDtk tilemap helper, animation stepper, normal-map relighting
 ├── character/        Deterministic 3D/2.5D/2D kinematic character controller (`CharState`/`CharParams`, move-and-slide, coyote, jump buffer, step-up)
 ├── audio/            Zero-dep spatial WebAudio SFX bank draining `SoundEvents[64]` with 7 built-in synth presets & polyphony cap

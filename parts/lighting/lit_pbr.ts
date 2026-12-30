@@ -7,6 +7,7 @@ import { SCENE_UNIFORMS_FLOATS, writeSceneUniforms, type SceneEnvironment } from
 import { HULL_LAYOUT as SLAB_LAYOUT } from "../../core/slab.hull?wasm";
 import type { PbrMaterialBank } from "../pbr/material_bank.ts";
 import {
+  pbrTonemapToFloat,
   resolveCustomPbrShaderBindings,
   type CustomPbrShaderHook,
   type PbrDrawOptions,
@@ -63,7 +64,7 @@ export interface LitPbrMeshPassOptions {
   readonly shader?: CustomPbrShaderHook;
   /** Free float written to `PbrFrameOpts.flags0.z` for custom user-space shaders. */
   readonly userParam?: number;
-  /** Display transform applied in stock fragment shader (`"aces"` default, `"agx"`, or `"none"` for scene-linear HDR). */
+  /** Display transform in stock fragment shader: defaults to `"none"` on `rgba16float`/`rg11b10ufloat` HDR targets, `"aces"` otherwise (`"agx"` enables AgX). */
   readonly tonemap?: PbrTonemapMode;
   readonly transformsBuffer?: GPUBuffer;
   readonly cullVisibleBuffer?: GPUBuffer;
@@ -72,6 +73,7 @@ export interface LitPbrMeshPassOptions {
   readonly depthFormat?: GPUTextureFormat;
   readonly skinned?: boolean;
   readonly culled?: boolean;
+  /** Manual sRGB encode override. Defaults to `!format.endsWith("-srgb") && !isHdrFormat && tonemap !== "none"` evaluated dynamically per draw. */
   readonly encodeSrgb?: boolean;
   readonly cullMode?: GPUCullMode;
   readonly label?: string;
@@ -134,7 +136,8 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
 
   const isHdrFormat = opts.format === "rgba16float" || opts.format === "rg11b10ufloat";
   let tonemapMode: PbrTonemapMode = opts.tonemap ?? (isHdrFormat ? "none" : "aces");
-  const encodeSrgb = opts.encodeSrgb ?? (tonemapMode !== "none" && !opts.format.endsWith("-srgb") && !isHdrFormat);
+  const defaultEncodeSrgb = !opts.format.endsWith("-srgb") && !isHdrFormat;
+  const explicitEncodeSrgb = opts.encodeSrgb;
   const owned: GPUBuffer[] = [];
   let ownedLights: LightBank | null = null;
   let sceneBuf: GPUBuffer, vertsBuf: GPUBuffer, indicesBuf: GPUBuffer, transformsBuf: GPUBuffer;
@@ -251,8 +254,8 @@ export function createLitPbrMeshPass(opts: LitPbrMeshPassOptions): LitPbrMeshPas
     optsScratch[0] = lightBank.lightCount;
     optsScratch[1] = shadowStrength;
     optsScratch[2] = matOverride;
-    optsScratch[3] = tonemapMode === "agx" ? 1.0 : tonemapMode === "none" ? 2.0 : 0.0;
-    optsScratch[4] = encodeSrgb && tonemapMode !== "none" ? 1.0 : 0.0;
+    optsScratch[3] = pbrTonemapToFloat(tonemapMode);
+    optsScratch[4] = (explicitEncodeSrgb ?? (defaultEncodeSrgb && tonemapMode !== "none")) ? 1.0 : 0.0;
     optsScratch[5] = lastAlpha;
     optsScratch[6] = userParam;
     optsScratch[7] = lastDefaultMat;

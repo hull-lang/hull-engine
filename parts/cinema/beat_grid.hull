@@ -15,7 +15,8 @@ fn sec_to_beat(sec: f32, bpm: f32) -> f32 {
 @shared
 fn beat_phase(sec: f32, bpm: f32) -> f32 {
   let b = sec_to_beat(sec, bpm)
-  return b - floor(b)
+  let p = b - floor(b)
+  return select(p, 0.0, p >= 1.0)
 }
 
 @shared
