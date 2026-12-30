@@ -82,16 +82,15 @@ fn camera_write_rolled_up(px: f32, py: f32, pz: f32, tx: f32, ty: f32, tz: f32, 
   let fy = select(0.0, dy / max(dlen, 0.000001), dlen > 0.000001)
   let fz = select(-1.0, dz / max(dlen, 0.000001), dlen > 0.000001)
 
-  // Choose world up reference (0,1,0) unless sightline is near vertical (nadir/zenith -> use (0,0,1)).
-  let use_z = abs(fy) >= 0.999
-  let ux = 0.0
-  let uy = select(1.0, 0.0, use_z)
-  let uz = select(0.0, 1.0, use_z)
-
-  // right = normalize(cross(forward, upRef))
-  let rx0 = fy * uz - fz * uy
-  let ry0 = fz * ux - fx * uz
-  let rz0 = fx * uy - fy * ux
+  // Match TS basisFromLookAt: try world up (0,1,0); fall back to (0,0,1) only when |cross(fwd, up)| < 1e-5.
+  let rx_y = -fz
+  let ry_y = 0.0
+  let rz_y = fx
+  let rlen_y = sqrt(rx_y * rx_y + rz_y * rz_y)
+  let use_alt = rlen_y < 0.00001
+  let rx0 = select(rx_y, fy, use_alt)
+  let ry0 = select(ry_y, -fx, use_alt)
+  let rz0 = select(rz_y, 0.0, use_alt)
   let rlen = sqrt(rx0 * rx0 + ry0 * ry0 + rz0 * rz0)
   let rx = select(1.0, rx0 / max(rlen, 0.000001), rlen > 0.000001)
   let ry = select(0.0, ry0 / max(rlen, 0.000001), rlen > 0.000001)
@@ -117,6 +116,19 @@ fn camera_write_rolled_up(px: f32, py: f32, pz: f32, tx: f32, ty: f32, tz: f32, 
   Camera.up_y[0] = select(1.0, ruy / max(nlen, 0.000001), nlen > 0.000001)
   Camera.up_z[0] = select(0.0, ruz / max(nlen, 0.000001), nlen > 0.000001)
   Camera.roll[0] = roll
+}
+
+@shared
+fn cinema_wrap_delta(prev_a: f32, next_a: f32) -> f32 {
+  let pi: f32 = 3.14159265
+  let tau: f32 = 6.2831853
+  let raw = next_a - prev_a
+  return raw - floor((raw + pi) / tau) * tau
+}
+
+@shared
+fn cinema_is_finite(x: f32) -> bool {
+  return x == x and abs(x) <= 1000000000000000000000000000000.0
 }
 
 fn camera_write_key_exact(pick: i32, cut_flag: u32) {
@@ -181,6 +193,15 @@ fn camera_track_push_key(
   let cap = i32(CameraKeys.cap)
   let idx = i32(CameraKeys.len)
   if idx >= cap {
+    return false
+  }
+  if not cinema_is_finite(time) or not cinema_is_finite(px) or not cinema_is_finite(py) or not cinema_is_finite(pz) {
+    return false
+  }
+  if not cinema_is_finite(tx) or not cinema_is_finite(ty) or not cinema_is_finite(tz) or not cinema_is_finite(roll) {
+    return false
+  }
+  if not cinema_is_finite(focal_mm) or not cinema_is_finite(focus_dist) or not cinema_is_finite(f_stop) or not cinema_is_finite(time_scale) {
     return false
   }
   if idx > 0 {
@@ -317,9 +338,14 @@ fn camera_track_eval(t: f32) {
   let ty = cinema_bg_eval(t0y, t1y, t2y, t3y, tt1, tt2, tt3, tt)
   let tz = cinema_bg_eval(t0z, t1z, t2z, t3z, tt1, tt2, tt3, tt)
 
-  let r0 = select(2.0 * CameraKeys.roll[i1] - CameraKeys.roll[i2], CameraKeys.roll[i0], has_prev)
-  let r3 = select(2.0 * CameraKeys.roll[i2] - CameraKeys.roll[i1], CameraKeys.roll[i3], has_next)
-  let roll = cinema_catmull_rom_f32(r0, CameraKeys.roll[i1], CameraKeys.roll[i2], r3, u)
+  // Shortest-arc unwrapped roll interpolation across +-pi (matches TS quaternion slerp).
+  let r1 = CameraKeys.roll[i1]
+  let r2 = r1 + cinema_wrap_delta(r1, CameraKeys.roll[i2])
+  let r0_raw = r1 + cinema_wrap_delta(r1, CameraKeys.roll[i0])
+  let r3_raw = r2 + cinema_wrap_delta(r2, CameraKeys.roll[i3])
+  let r0 = select(2.0 * r1 - r2, r0_raw, has_prev)
+  let r3 = select(2.0 * r2 - r1, r3_raw, has_next)
+  let roll = cinema_catmull_rom_f32(r0, r1, r2, r3, u)
 
   Camera.mode[0] = u32(0)
   Camera.pos_x[0] = px

@@ -38,7 +38,7 @@ Domain-neutral deterministic camera choreography and frame/sample clock math (`0
 
 - **`parts/cinema/beat_grid.hull`**: Pure `@shared fn` deterministic clock conversions (`beat_to_sec`, `sec_to_beat`, `beat_phase` in `[0, 1)`, `frame_to_sec`, `sec_to_sample`).
 - **`parts/cinema/camera_track.hull`**: Deterministic SoA `CameraKeys[64]` and `CameraLens[1]` tables evaluating 3D centripetal Catmull-Rom position/target paths (with reflected ghost endpoints), hard cut signaling (`CameraLens.cut_flag[0]`), physical thin-lens aperture/FOV, and rolled orthonormal `Camera.up_x/y/z[0]` directly into `core/slab.hull`.
-- **`parts/cinema/camera_track.ts` & `camera_math.ts`**: TypeScript `evaluateCameraTrack`, `partitionCameraShots`, and piecewise-smooth strictly monotonic `integrateTrackSimTime` supporting quaternion slerp orientation (nadir/zenith safe), hard cuts, and smooth speed ramps (`timeScale`).
+- **`parts/cinema/camera_track.ts` & `camera_math.ts`**: TypeScript `evaluateCameraTrack`, `partitionCameraShots`, and exact analytical piecewise `integrateTrackSimTime` (monotonically non-decreasing everywhere, strictly increasing wherever `timeScale > 0`, flat where `timeScale == 0`) supporting quaternion slerp orientation (nadir/zenith safe), hard cuts, and smooth speed ramps (`timeScale`).
 - **`parts/cinema/camera_verify.ts`**: `verifyCameraTrackContinuity` enforcing SO(3) single-frame angular step (`maxStepDeg`) and focal-projected angular acceleration (`maxAccelPxPerFrameSq`) across `[0, ceil(endSec * fps))` while skipping declared `cut: true` transitions.
 
 ## GPU-Instanced 2D/2.5D Sprites & LDtk Tilemaps (`parts/sprites/`)

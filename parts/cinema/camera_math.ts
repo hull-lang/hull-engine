@@ -188,3 +188,82 @@ export function catmullRomScalar(v0: number, v1: number, v2: number, v3: number,
       (-v0 + 3 * v1 - 3 * v2 + v3) * t3)
   );
 }
+
+function evalCubicPoly(c0: number, c1: number, c2: number, c3: number, u: number): number {
+  return c0 + u * (c1 + u * (c2 + u * c3));
+}
+
+function bisectCubicRoot(c0: number, c1: number, c2: number, c3: number, lo: number, hi: number): number {
+  let a = lo, b = hi;
+  let fa = evalCubicPoly(c0, c1, c2, c3, a);
+  for (let i = 0; i < 56; i += 1) {
+    const mid = 0.5 * (a + b);
+    const fm = evalCubicPoly(c0, c1, c2, c3, mid);
+    if ((fa <= 0 && fm <= 0) || (fa >= 0 && fm >= 0)) {
+      a = mid;
+      fa = fm;
+    } else {
+      b = mid;
+    }
+  }
+  return 0.5 * (a + b);
+}
+
+/**
+ * Exact analytical integral of `max(0, catmullRomScalar(v0, v1, v2, v3, u))` over `u in [uStart, uEnd]`.
+ * Splits at critical points and exact real roots so positive/negative regions never overlap.
+ */
+export function integrateNonNegativeCatmullRom(
+  v0: number,
+  v1: number,
+  v2: number,
+  v3: number,
+  uStart: number,
+  uEnd: number,
+): number {
+  if (uEnd <= uStart) return 0;
+  const c0 = v1;
+  const c1 = 0.5 * (-v0 + v2);
+  const c2 = 0.5 * (2 * v0 - 5 * v1 + 4 * v2 - v3);
+  const c3 = 0.5 * (-v0 + 3 * v1 - 3 * v2 + v3);
+
+  const breaks: number[] = [uStart, uEnd];
+  const qa = 3 * c3, qb = 2 * c2, qc = c1;
+  if (Math.abs(qa) > 1e-14) {
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc >= 0) {
+      const s = Math.sqrt(disc);
+      const r1 = (-qb - s) / (2 * qa);
+      const r2 = (-qb + s) / (2 * qa);
+      if (r1 > uStart && r1 < uEnd) breaks.push(r1);
+      if (r2 > uStart && r2 < uEnd) breaks.push(r2);
+    }
+  } else if (Math.abs(qb) > 1e-14) {
+    const r = -qc / qb;
+    if (r > uStart && r < uEnd) breaks.push(r);
+  }
+  breaks.sort((x, y) => x - y);
+
+  const antideriv = (u: number): number => u * (c0 + u * (0.5 * c1 + u * (c2 / 3 + u * (0.25 * c3))));
+  const integrateSignConstant = (a: number, b: number): number => {
+    if (b <= a) return 0;
+    const midVal = evalCubicPoly(c0, c1, c2, c3, 0.5 * (a + b));
+    return midVal > 0 ? Math.max(0, antideriv(b) - antideriv(a)) : 0;
+  };
+
+  let area = 0;
+  for (let i = 0; i < breaks.length - 1; i += 1) {
+    const a = breaks[i] ?? uStart;
+    const b = breaks[i + 1] ?? uEnd;
+    if (b <= a) continue;
+    const fa = evalCubicPoly(c0, c1, c2, c3, a);
+    const fb = evalCubicPoly(c0, c1, c2, c3, b);
+    if ((fa > 0 && fb < 0) || (fa < 0 && fb > 0)) {
+      const root = bisectCubicRoot(c0, c1, c2, c3, a, b);
+      area += integrateSignConstant(a, root) + integrateSignConstant(root, b);
+    } else {
+      area += integrateSignConstant(a, b);
+    }
+  }
+  return area;
+}

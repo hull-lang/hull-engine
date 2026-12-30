@@ -82,6 +82,23 @@ describe("parts/cinema camera tracks, BeatGrid, 3D Euler PBR transforms, and AgX
     expect(() => integrateTrackSimTime(cutRamp, 1.0, 0)).toThrow(RangeError);
     expect(() => integrateTrackSimTime(cutRamp, 1.0, Number.NaN)).toThrow(RangeError);
 
+    // Smooth [1, 1/32, 1/32, 1] speed-ramp with clamped cubic dip must be strictly non-decreasing even at 1 us steps!
+    const smoothRamp: CameraKeyframe[] = [
+      { timeSec: 0, position: [0, 0, 2], target: [0, 0, 0], timeScale: 1.0 },
+      { timeSec: 1, position: [0, 0, 2], target: [0, 0, 0], timeScale: 1 / 32 },
+      { timeSec: 2, position: [0, 0, 2], target: [0, 0, 0], timeScale: 1 / 32 },
+      { timeSec: 3, position: [0, 0, 2], target: [0, 0, 0], timeScale: 1.0 },
+    ];
+    let prevSmooth = 0;
+    for (let f = 0; f <= 72; f += 1) {
+      const s = integrateTrackSimTime(smoothRamp, f / 24);
+      expect(s).toBeGreaterThanOrEqual(prevSmooth);
+      prevSmooth = s;
+    }
+    const sA = integrateTrackSimTime(smoothRamp, 28 / 24);
+    const sB = integrateTrackSimTime(smoothRamp, 28 / 24 + 1e-6);
+    expect(sB).toBeGreaterThanOrEqual(sA);
+
     // Negative controls: NaN inputs throw; 1.01s track with jump at t=1.0s fails continuity (ceil frame coverage)
     expect(() =>
       evaluateCameraTrack([{ timeSec: 0, position: [Number.NaN, 0, 2], target: [0, 0, 0] }], 0, 1.0),
@@ -134,6 +151,11 @@ hull Out[1] {
   roll_up_x: f32
   roll_up_y: f32
   roll_up_z: f32
+  bad_nan: u32
+  near_vert_x: f32
+  near_vert_y: f32
+  near_vert_z: f32
+  wrap_roll_y: f32
 }
 
 pub action test_math() effects pure {
@@ -153,13 +175,31 @@ pub action test_math() effects pure {
   camera_track_eval(1.5)
   Out.cr_x[0] = Camera.pos_x[0]
 
-  // 2. Key validation (decreasing + duplicate without cut rejected), interior cut_flag, terminal cut_flag, and 90-deg roll up_*
+  // 1b. Near-vertical eye (0, 1, 0.01) -> (0, 0, 0) with roll=0.3 must match TS basisFromLookAt (not flipped 180 deg)
+  camera_track_reset(15.0)
+  let _nv0 = camera_track_push_key(0.0, 0.0, 1.0, 0.01, 0.0, 0.0, 0.0, 0.3, 100.0, 1.0, 2.8, 1.0, u32(0))
+  camera_track_eval(0.0)
+  Out.near_vert_x[0] = Camera.up_x[0]
+  Out.near_vert_y[0] = Camera.up_y[0]
+  Out.near_vert_z[0] = Camera.up_z[0]
+
+  // 1c. Shortest-arc wrapped roll (+170 deg -> -170 deg) passes through 180 deg (upY ~ -1), NOT 0 deg (+1)
+  camera_track_reset(15.0)
+  let _wr0 = camera_track_push_key(0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.9670597, 50.0, 2.0, 2.8, 1.0, u32(0))
+  let _wr1 = camera_track_push_key(1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, -2.9670597, 50.0, 2.0, 2.8, 1.0, u32(0))
+  camera_track_eval(0.5)
+  Out.wrap_roll_y[0] = Camera.up_y[0]
+
+  // 2. Key validation (decreasing + duplicate without cut + NaN rejected), interior cut_flag, terminal cut_flag, and 90-deg roll up_*
   camera_track_reset(15.0)
   let _k0 = camera_track_push_key(0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 2.8, 1.0, u32(0))
   let dec_ok = camera_track_push_key(-1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 2.8, 1.0, u32(0))
   let dup_ok = camera_track_push_key(0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 2.8, 1.0, u32(0))
+  let nan_val = sqrt(-1.0)
+  let nan_ok = camera_track_push_key(nan_val, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 2.8, 1.0, u32(0))
   Out.bad_dec[0] = select(u32(0), u32(1), dec_ok)
   Out.bad_dup[0] = select(u32(0), u32(1), dup_ok)
+  Out.bad_nan[0] = select(u32(0), u32(1), nan_ok)
 
   let _k1 = camera_track_push_key(2.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 2.8, 1.0, u32(0))
   let _k2 = camera_track_push_key(2.0, 5.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.5707963, 150.0, 2.0, 2.0, 0.25, u32(1))
@@ -207,9 +247,19 @@ pub action test_math() effects pure {
         );
         expect(o.cr_x[0]).toBeCloseTo(tsRef.position[0], 4);
 
-        // Key validation, interior + terminal cut_flag, and 90-deg roll via cameraRigFromSlab
+        // Key validation, NaN rejection, near-vertical + wrapped roll parity, interior + terminal cut_flag
         expect(o.bad_dec[0]).toBe(0);
         expect(o.bad_dup[0]).toBe(0);
+        expect(o.bad_nan[0]).toBe(0);
+        expect(o.wrap_roll_y[0]).toBeCloseTo(-1.0, 4);
+        const tsNearVert = evaluateCameraTrack(
+          [{ timeSec: 0, position: [0, 1, 0.01], target: [0, 0, 0], rollRad: 0.3, focalMm: 100 }],
+          0,
+          1.0,
+        );
+        expect(o.near_vert_x[0]).toBeCloseTo(tsNearVert.up[0], 4);
+        expect(o.near_vert_y[0]).toBeCloseTo(tsNearVert.up[1], 4);
+        expect(o.near_vert_z[0]).toBeCloseTo(tsNearVert.up[2], 4);
         expect(o.interior_cut_flag[0]).toBe(1);
         expect(o.interior_cut_x[0]).toBeCloseTo(5.0, 4);
         expect(o.term_cut_flag[0]).toBe(1);

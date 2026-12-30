@@ -151,7 +151,7 @@ describe.skipIf(!HAS_DAWN)("Dawn/Metal GPU verification for AgX, linear HDR (>1.
           } finally { agxDirect.dispose(); }
 
           // 2. LitPbrMeshPass: dynamic none -> agx switch matches direct agx construction
-          const shadow = shadowMod["createShadowPass"]({ device: dev, megaBuf, resolution: 128 });
+          const shadow = shadowMod["createShadowPass"]({ device: dev, megaBuf, mapSize: 128 });
           try {
             const litDirect = litMod["createLitPbrMeshPass"]({ device: dev, format, megaBuf, materialBank: bank, shadowPass: shadow, msaaCount: 1, tonemap: "agx" });
             try {

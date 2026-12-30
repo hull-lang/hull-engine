@@ -7,6 +7,7 @@ import {
   basisFromQuat,
   catmullRomScalar,
   centripetalCatmullRom3,
+  integrateNonNegativeCatmullRom,
   len3,
   quatSlerp,
   reflectGhost3,
@@ -257,21 +258,10 @@ export function evaluateCameraTrack(
   };
 }
 
-function integratePiece(fn: (t: number) => number, a: number, b: number, substepsPerSec: number): number {
-  const dt = b - a;
-  if (dt <= 0) return 0;
-  const n = Math.max(2, Math.ceil(dt * substepsPerSec) * 2);
-  const h = dt / n;
-  let sum = fn(a) + fn(b);
-  for (let i = 1; i < n; i += 1) {
-    sum += (i % 2 === 0 ? 2 : 4) * fn(a + i * h);
-  }
-  return (sum * h) / 3;
-}
-
 /**
- * Integrates simulation time across the track's `timeScale` curve from `0` to `wallTimeSec` piecewise over
- * each continuous shot and keyframe segment (never straddling cuts), guaranteeing strict monotonicity.
+ * Analytically integrates simulation time across the track's clamped non-negative `timeScale` curve
+ * from `0` to `wallTimeSec`, piecewise per shot and segment (monotonically non-decreasing everywhere,
+ * strictly increasing wherever `timeScale > 0`, flat where `timeScale == 0`).
  */
 export function integrateTrackSimTime(
   keys: readonly CameraKeyframe[],
@@ -315,12 +305,13 @@ export function integrateTrackSimTime(
       const b = Math.min(shotWallEnd, k2.timeSec);
       if (b <= a) continue;
       const span = Math.max(k2.timeSec - k1.timeSec, 1e-6);
-      total += integratePiece(
-        (t) => Math.max(0, evalScalarTrack(sk, seg, (t - k1.timeSec) / span, (k) => k.timeScale ?? 1)),
-        a,
-        b,
-        substepsPerSec,
-      );
+      const v1 = k1.timeScale ?? 1;
+      const v2 = k2.timeScale ?? 1;
+      const v0 = seg > 0 ? (sk[seg - 1]?.timeScale ?? 1) : reflectGhostScalar(v1, v2);
+      const v3 = seg + 2 < sk.length ? (sk[seg + 2]?.timeScale ?? 1) : reflectGhostScalar(v2, v1);
+      const uStart = Math.max(0, Math.min(1, (a - k1.timeSec) / span));
+      const uEnd = Math.max(0, Math.min(1, (b - k1.timeSec) / span));
+      total += span * integrateNonNegativeCatmullRom(v0, v1, v2, v3, uStart, uEnd);
     }
 
     // Hold last key of shot until next shot starts (or until wallTimeSec).
